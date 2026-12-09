@@ -36701,6 +36701,10 @@ var DEFAULT_SETTINGS = {
   // 'gemini' | 'all'
   cacheWeight: 1,
   // 1.0 | 0.1 | 0.0
+  windowMode: "rolling",
+  // 'rolling' | 'fixed'
+  reset5hAtSec: null,
+  reset7dAtSec: null,
   autoRefresh: true,
   autoRefreshSec: 15
 };
@@ -36958,6 +36962,15 @@ var UsageStore = class {
     if (typeof next.cacheWeight !== "number" || next.cacheWeight < 0 || next.cacheWeight > 1) {
       next.cacheWeight = current.cacheWeight;
     }
+    if (next.windowMode !== "rolling" && next.windowMode !== "fixed") {
+      next.windowMode = current.windowMode;
+    }
+    if (next.reset5hAtSec !== null && (typeof next.reset5hAtSec !== "number" || !Number.isFinite(next.reset5hAtSec) || next.reset5hAtSec <= 0)) {
+      next.reset5hAtSec = current.reset5hAtSec;
+    }
+    if (next.reset7dAtSec !== null && (typeof next.reset7dAtSec !== "number" || !Number.isFinite(next.reset7dAtSec) || next.reset7dAtSec <= 0)) {
+      next.reset7dAtSec = current.reset7dAtSec;
+    }
     if (typeof next.autoRefreshSec !== "number" || next.autoRefreshSec < 5 || next.autoRefreshSec > 300) {
       next.autoRefreshSec = current.autoRefreshSec;
     }
@@ -37127,6 +37140,25 @@ var UsageStore = class {
     }
     return { scanned, skipped: diskFiles.size - toParse.length, totalFiles: diskFiles.size };
   }
+  resolveCycleWindow(nowSec, periodSec, anchorResetSec, windowMode) {
+    if (windowMode === "fixed" && typeof anchorResetSec === "number" && anchorResetSec > 0) {
+      let cycleEnd = anchorResetSec;
+      if (cycleEnd <= nowSec) {
+        const steps = Math.floor((nowSec - cycleEnd) / periodSec) + 1;
+        cycleEnd += steps * periodSec;
+      }
+      return {
+        mode: "fixed",
+        sinceSec: cycleEnd - periodSec,
+        resetAtSec: cycleEnd
+      };
+    }
+    return {
+      mode: "rolling",
+      sinceSec: nowSec - periodSec,
+      resetAtSec: null
+    };
+  }
   queryWindowQuota(sinceSec, limit, scope, cacheWeight) {
     const scopeClause = scope === "gemini" ? "AND is_gemini = 1" : "";
     const row = this.db.prepare(
@@ -37165,12 +37197,20 @@ var UsageStore = class {
     const syncInfo = this.syncCache();
     const settings = this.loadSettings();
     const nowSec = Math.floor(Date.now() / 1e3);
-    const q5h = this.queryWindowQuota(nowSec - 5 * 3600, settings.limit5h, settings.quotaScope, settings.cacheWeight);
+    const w5h = this.resolveCycleWindow(nowSec, 5 * 3600, settings.reset5hAtSec, settings.windowMode);
+    const q5h = this.queryWindowQuota(w5h.sinceSec, settings.limit5h, settings.quotaScope, settings.cacheWeight);
+    q5h.mode = w5h.mode;
     q5h.windowSec = 5 * 3600;
-    q5h.releaseAtSec = q5h.oldestTs ? q5h.oldestTs + 5 * 3600 : null;
-    const q7d = this.queryWindowQuota(nowSec - 7 * 86400, settings.limit7d, settings.quotaScope, settings.cacheWeight);
+    q5h.sinceSec = w5h.sinceSec;
+    q5h.resetAtSec = w5h.resetAtSec;
+    q5h.releaseAtSec = w5h.mode === "fixed" ? w5h.resetAtSec : q5h.oldestTs ? q5h.oldestTs + 5 * 3600 : null;
+    const w7d = this.resolveCycleWindow(nowSec, 7 * 86400, settings.reset7dAtSec, settings.windowMode);
+    const q7d = this.queryWindowQuota(w7d.sinceSec, settings.limit7d, settings.quotaScope, settings.cacheWeight);
+    q7d.mode = w7d.mode;
     q7d.windowSec = 7 * 86400;
-    q7d.releaseAtSec = q7d.oldestTs ? q7d.oldestTs + 7 * 86400 : null;
+    q7d.sinceSec = w7d.sinceSec;
+    q7d.resetAtSec = w7d.resetAtSec;
+    q7d.releaseAtSec = w7d.mode === "fixed" ? w7d.resetAtSec : q7d.oldestTs ? q7d.oldestTs + 7 * 86400 : null;
     const rangeSecondsMap = {
       "5h": 5 * 3600,
       "24h": 86400,
@@ -37289,8 +37329,8 @@ function formatSummaryText(data) {
   const s = data.summary;
   const lines = [
     `Model \u7528\u91CF\u76E3\u63A7 (${data.range})`,
-    `- 5 \u5C0F\u6642\u6EFE\u52D5\u984D\u5EA6: \u5DF2\u7528 ${fmt(q5.used)} / ${fmt(q5.limit)} (\u5269\u9918 ${q5.remainingPct.toFixed(1)}%)`,
-    `- 7 \u5929\u6EFE\u52D5\u984D\u5EA6: \u5DF2\u7528 ${fmt(q7.used)} / ${fmt(q7.limit)} (\u5269\u9918 ${q7.remainingPct.toFixed(1)}%)`,
+    `- 5 \u5C0F\u6642${q5.mode === "fixed" ? "\u56FA\u5B9A\u9031\u671F" : "\u6EFE\u52D5"}\u984D\u5EA6: \u5DF2\u7528 ${fmt(q5.used)} / ${fmt(q5.limit)} (\u5269\u9918 ${q5.remainingPct.toFixed(1)}%)`,
+    `- 7 \u5929${q7.mode === "fixed" ? "\u56FA\u5B9A\u9031\u671F" : "\u6EFE\u52D5"}\u984D\u5EA6: \u5DF2\u7528 ${fmt(q7.used)} / ${fmt(q7.limit)} (\u5269\u9918 ${q7.remainingPct.toFixed(1)}%)`,
     `- \u5340\u9593\u7E3D\u7528\u91CF: ${fmt(s.totalTokens)} (${s.calls} \u6B21\u547C\u53EB, ${s.conversations} \u500B\u5C0D\u8A71)`,
     `- \u5FEB\u53D6\u547D\u4E2D\u7387: ${s.cacheHitRate.toFixed(1)}% (\u5FEB\u53D6\u8B80\u53D6 ${fmt(s.cacheRead)}, \u65B0\u8F38\u5165 ${fmt(s.newInput)}, \u8F38\u51FA ${fmt(s.output)})`
   ];
@@ -37400,6 +37440,9 @@ j(
       limit7d: external_exports.number().positive().optional(),
       quotaScope: external_exports.enum(["gemini", "all"]).optional(),
       cacheWeight: external_exports.number().min(0).max(1).optional(),
+      windowMode: external_exports.enum(["rolling", "fixed"]).optional(),
+      reset5hAtSec: external_exports.number().nullable().optional(),
+      reset7dAtSec: external_exports.number().nullable().optional(),
       autoRefresh: external_exports.boolean().optional(),
       autoRefreshSec: external_exports.number().min(5).max(300).optional(),
       range: external_exports.enum(["5h", "24h", "7d", "30d", "all"]).optional()

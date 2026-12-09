@@ -111,6 +111,29 @@
         <div class="form-hint">預設 100M</div>
       </div>
       <div class="form-group">
+        <label for="selectWindowMode">額度計算視窗模式</label>
+        <select id="selectWindowMode">
+          <option value="rolling">滾動視窗 (Rolling 5h / 7d)</option>
+          <option value="fixed">依官方固定重置時間 (Fixed Cycle)</option>
+        </select>
+      </div>
+      <div id="fixedResetFields" class="form-group hidden">
+        <label>對齊官方重置倒數（依 Settings 剩餘時間）</label>
+        <div class="inline-pair">
+          <input id="inputReset5hHours" type="number" min="0" max="5" step="1" value="5" />
+          <span>小時</span>
+          <input id="inputReset5hMins" type="number" min="0" max="59" step="1" value="0" />
+          <span>分 (5h)</span>
+        </div>
+        <div class="inline-pair">
+          <input id="inputReset7dDays" type="number" min="0" max="7" step="1" value="7" />
+          <span>天</span>
+          <input id="inputReset7dHours" type="number" min="0" max="23" step="1" value="0" />
+          <span>小時 (7d)</span>
+        </div>
+        <div class="form-hint">儲存後會鎖定此重置週期並自動接續下個週期</div>
+      </div>
+      <div class="form-group">
         <label for="selectScope">滾動額度統計範圍</label>
         <select id="selectScope">
           <option value="gemini">僅統計 Gemini 系列模型</option>

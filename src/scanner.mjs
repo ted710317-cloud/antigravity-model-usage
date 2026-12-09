@@ -26,6 +26,9 @@ export const DEFAULT_SETTINGS = {
   limit7d: 100_000_000,
   quotaScope: 'gemini', // 'gemini' | 'all'
   cacheWeight: 1.0, // 1.0 | 0.1 | 0.0
+  windowMode: 'rolling', // 'rolling' | 'fixed'
+  reset5hAtSec: null,
+  reset7dAtSec: null,
   autoRefresh: true,
   autoRefreshSec: 15,
 };
@@ -303,6 +306,15 @@ export class UsageStore {
     if (typeof next.cacheWeight !== 'number' || next.cacheWeight < 0 || next.cacheWeight > 1) {
       next.cacheWeight = current.cacheWeight;
     }
+    if (next.windowMode !== 'rolling' && next.windowMode !== 'fixed') {
+      next.windowMode = current.windowMode;
+    }
+    if (next.reset5hAtSec !== null && (typeof next.reset5hAtSec !== 'number' || !Number.isFinite(next.reset5hAtSec) || next.reset5hAtSec <= 0)) {
+      next.reset5hAtSec = current.reset5hAtSec;
+    }
+    if (next.reset7dAtSec !== null && (typeof next.reset7dAtSec !== 'number' || !Number.isFinite(next.reset7dAtSec) || next.reset7dAtSec <= 0)) {
+      next.reset7dAtSec = current.reset7dAtSec;
+    }
     if (typeof next.autoRefreshSec !== 'number' || next.autoRefreshSec < 5 || next.autoRefreshSec > 300) {
       next.autoRefreshSec = current.autoRefreshSec;
     }
@@ -497,6 +509,26 @@ export class UsageStore {
     return { scanned, skipped: diskFiles.size - toParse.length, totalFiles: diskFiles.size };
   }
 
+  resolveCycleWindow(nowSec, periodSec, anchorResetSec, windowMode) {
+    if (windowMode === 'fixed' && typeof anchorResetSec === 'number' && anchorResetSec > 0) {
+      let cycleEnd = anchorResetSec;
+      if (cycleEnd <= nowSec) {
+        const steps = Math.floor((nowSec - cycleEnd) / periodSec) + 1;
+        cycleEnd += steps * periodSec;
+      }
+      return {
+        mode: 'fixed',
+        sinceSec: cycleEnd - periodSec,
+        resetAtSec: cycleEnd,
+      };
+    }
+    return {
+      mode: 'rolling',
+      sinceSec: nowSec - periodSec,
+      resetAtSec: null,
+    };
+  }
+
   queryWindowQuota(sinceSec, limit, scope, cacheWeight) {
     const scopeClause = scope === 'gemini' ? 'AND is_gemini = 1' : '';
     const row = this.db
@@ -541,13 +573,21 @@ export class UsageStore {
     const settings = this.loadSettings();
     const nowSec = Math.floor(Date.now() / 1000);
 
-    const q5h = this.queryWindowQuota(nowSec - 5 * 3600, settings.limit5h, settings.quotaScope, settings.cacheWeight);
+    const w5h = this.resolveCycleWindow(nowSec, 5 * 3600, settings.reset5hAtSec, settings.windowMode);
+    const q5h = this.queryWindowQuota(w5h.sinceSec, settings.limit5h, settings.quotaScope, settings.cacheWeight);
+    q5h.mode = w5h.mode;
     q5h.windowSec = 5 * 3600;
-    q5h.releaseAtSec = q5h.oldestTs ? q5h.oldestTs + 5 * 3600 : null;
+    q5h.sinceSec = w5h.sinceSec;
+    q5h.resetAtSec = w5h.resetAtSec;
+    q5h.releaseAtSec = w5h.mode === 'fixed' ? w5h.resetAtSec : (q5h.oldestTs ? q5h.oldestTs + 5 * 3600 : null);
 
-    const q7d = this.queryWindowQuota(nowSec - 7 * 86400, settings.limit7d, settings.quotaScope, settings.cacheWeight);
+    const w7d = this.resolveCycleWindow(nowSec, 7 * 86400, settings.reset7dAtSec, settings.windowMode);
+    const q7d = this.queryWindowQuota(w7d.sinceSec, settings.limit7d, settings.quotaScope, settings.cacheWeight);
+    q7d.mode = w7d.mode;
     q7d.windowSec = 7 * 86400;
-    q7d.releaseAtSec = q7d.oldestTs ? q7d.oldestTs + 7 * 86400 : null;
+    q7d.sinceSec = w7d.sinceSec;
+    q7d.resetAtSec = w7d.resetAtSec;
+    q7d.releaseAtSec = w7d.mode === 'fixed' ? w7d.resetAtSec : (q7d.oldestTs ? q7d.oldestTs + 7 * 86400 : null);
 
     const rangeSecondsMap = {
       '5h': 5 * 3600,

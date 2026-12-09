@@ -47,8 +47,8 @@ function formatSummaryText(data) {
   const s = data.summary;
   const lines = [
     `Model 用量監控 (${data.range})`,
-    `- 5 小時滾動額度: 已用 ${fmt(q5.used)} / ${fmt(q5.limit)} (剩餘 ${q5.remainingPct.toFixed(1)}%)`,
-    `- 7 天滾動額度: 已用 ${fmt(q7.used)} / ${fmt(q7.limit)} (剩餘 ${q7.remainingPct.toFixed(1)}%)`,
+    `- 5 小時${q5.mode === 'fixed' ? '固定週期' : '滾動'}額度: 已用 ${fmt(q5.used)} / ${fmt(q5.limit)} (剩餘 ${q5.remainingPct.toFixed(1)}%)`,
+    `- 7 天${q7.mode === 'fixed' ? '固定週期' : '滾動'}額度: 已用 ${fmt(q7.used)} / ${fmt(q7.limit)} (剩餘 ${q7.remainingPct.toFixed(1)}%)`,
     `- 區間總用量: ${fmt(s.totalTokens)} (${s.calls} 次呼叫, ${s.conversations} 個對話)`,
     `- 快取命中率: ${s.cacheHitRate.toFixed(1)}% (快取讀取 ${fmt(s.cacheRead)}, 新輸入 ${fmt(s.newInput)}, 輸出 ${fmt(s.output)})`,
   ];
@@ -172,6 +172,9 @@ registerAppTool(
       limit7d: z.number().positive().optional(),
       quotaScope: z.enum(['gemini', 'all']).optional(),
       cacheWeight: z.number().min(0).max(1).optional(),
+      windowMode: z.enum(['rolling', 'fixed']).optional(),
+      reset5hAtSec: z.number().nullable().optional(),
+      reset7dAtSec: z.number().nullable().optional(),
       autoRefresh: z.boolean().optional(),
       autoRefreshSec: z.number().min(5).max(300).optional(),
       range: z.enum(['5h', '24h', '7d', '30d', 'all']).optional(),

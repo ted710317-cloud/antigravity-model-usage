@@ -5,6 +5,7 @@ import {
 } from '@modelcontextprotocol/ext-apps';
 
 interface QuotaWindow {
+  mode: 'rolling' | 'fixed';
   limit: number;
   used: number;
   remaining: number;
@@ -16,6 +17,8 @@ interface QuotaWindow {
   calls: number;
   oldestTs: number | null;
   windowSec: number;
+  sinceSec: number;
+  resetAtSec: number | null;
   releaseAtSec: number | null;
 }
 
@@ -38,6 +41,9 @@ interface DashboardSettings {
   limit7d: number;
   quotaScope: 'gemini' | 'all';
   cacheWeight: number;
+  windowMode: 'rolling' | 'fixed';
+  reset5hAtSec: number | null;
+  reset7dAtSec: number | null;
   autoRefresh: boolean;
   autoRefreshSec: number;
 }
@@ -95,6 +101,12 @@ const el = {
   resetSettingsBtn: document.getElementById('resetSettingsBtn')!,
   inputLimit5h: document.getElementById('inputLimit5h') as HTMLInputElement,
   inputLimit7d: document.getElementById('inputLimit7d') as HTMLInputElement,
+  selectWindowMode: document.getElementById('selectWindowMode') as HTMLSelectElement,
+  fixedResetFields: document.getElementById('fixedResetFields')!,
+  inputReset5hHours: document.getElementById('inputReset5hHours') as HTMLInputElement,
+  inputReset5hMins: document.getElementById('inputReset5hMins') as HTMLInputElement,
+  inputReset7dDays: document.getElementById('inputReset7dDays') as HTMLInputElement,
+  inputReset7dHours: document.getElementById('inputReset7dHours') as HTMLInputElement,
   selectScope: document.getElementById('selectScope') as HTMLSelectElement,
   selectCacheWeight: document.getElementById('selectCacheWeight') as HTMLSelectElement,
   selectRefreshSec: document.getElementById('selectRefreshSec') as HTMLSelectElement,
@@ -132,11 +144,29 @@ function fmtShortClock(epochSec: number): string {
   });
 }
 
-function fmtReleaseText(releaseAtSec: number | null, isWeekly: boolean): string {
+function fmtShortDateClock(epochSec: number): string {
+  const d = new Date(epochSec * 1000);
+  const md = `${d.getMonth() + 1}/${d.getDate()}`;
+  return `${md} ${fmtShortClock(epochSec)}`;
+}
+
+function fmtReleaseText(q: QuotaWindow, isWeekly: boolean): string {
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (q.mode === 'fixed' && q.resetAtSec) {
+    const diff = Math.max(0, q.resetAtSec - nowSec);
+    const days = Math.floor(diff / 86400);
+    const hours = Math.floor((diff % 86400) / 3600);
+    const mins = Math.floor((diff % 3600) / 60);
+    if (isWeekly) {
+      return `將於 ${days} 天 ${hours} 小時後完全重置 (${fmtShortDateClock(q.resetAtSec)})`;
+    }
+    return `將於 ${hours} 小時 ${mins} 分後完全重置 (${fmtShortClock(q.resetAtSec)})`;
+  }
+
+  const releaseAtSec = q.releaseAtSec;
   if (!releaseAtSec) {
     return isWeekly ? '目前 7 天內無滾動用量' : '目前 5 小時內無滾動用量';
   }
-  const nowSec = Math.floor(Date.now() / 1000);
   const diff = Math.max(0, releaseAtSec - nowSec);
   if (diff <= 0) {
     return '滾動窗口額度即將釋放';
@@ -198,7 +228,7 @@ function renderQuotaCard(container: HTMLElement, title: string, subtitle: string
         <circle cx="12" cy="12" r="9"></circle>
         <polyline points="12 7 12 12 15 14"></polyline>
       </svg>
-      <span>${escapeHtml(fmtReleaseText(q.releaseAtSec, isWeekly))}</span>
+      <span>${escapeHtml(fmtReleaseText(q, isWeekly))}</span>
     </div>
   `;
 }
@@ -213,17 +243,20 @@ function renderDashboard(data: DashboardData) {
   el.quotaTitle.textContent =
     data.settings.quotaScope === 'all' ? '全模型帳戶額度剩餘估算' : 'Gemini 帳戶額度剩餘估算';
 
+  const isFixed5h = data.quota.rolling5h.mode === 'fixed';
+  const isFixed7d = data.quota.rolling7d.mode === 'fixed';
+
   renderQuotaCard(
     el.quota5hCard,
-    '每 5 小時滾動用量',
-    '預估額度參考 (Rolling 5h)',
+    isFixed5h ? '每 5 小時額度週期' : '每 5 小時滾動用量',
+    isFixed5h ? '官方固定重置參考 (Fixed 5h)' : '預估額度參考 (Rolling 5h)',
     data.quota.rolling5h,
     false
   );
   renderQuotaCard(
     el.quota7dCard,
-    '每週 (7 天) 用量',
-    '預估額度參考 (Rolling 7d)',
+    isFixed7d ? '每週 (7 天) 額度週期' : '每週 (7 天) 用量',
+    isFixed7d ? '官方固定重置參考 (Fixed 7d)' : '預估額度參考 (Rolling 7d)',
     data.quota.rolling7d,
     true
   );
@@ -318,11 +351,29 @@ function scheduleAutoRefresh() {
   }
 }
 
+function syncWindowModeFields() {
+  el.fixedResetFields.classList.toggle('hidden', el.selectWindowMode.value !== 'fixed');
+}
+
 function openSettingsModal() {
   if (!currentData) return;
   const st = currentData.settings;
   el.inputLimit5h.value = String(Math.round(st.limit5h / 1_000_000));
   el.inputLimit7d.value = String(Math.round(st.limit7d / 1_000_000));
+  el.selectWindowMode.value = st.windowMode || 'rolling';
+  const nowSec = Math.floor(Date.now() / 1000);
+  const rem5 = currentData.quota.rolling5h.resetAtSec
+    ? Math.max(0, currentData.quota.rolling5h.resetAtSec - nowSec)
+    : 5 * 3600;
+  const rem7 = currentData.quota.rolling7d.resetAtSec
+    ? Math.max(0, currentData.quota.rolling7d.resetAtSec - nowSec)
+    : 7 * 86400;
+  el.inputReset5hHours.value = String(Math.floor(rem5 / 3600));
+  el.inputReset5hMins.value = String(Math.floor((rem5 % 3600) / 60));
+  el.inputReset7dDays.value = String(Math.floor(rem7 / 86400));
+  el.inputReset7dHours.value = String(Math.floor((rem7 % 86400) / 3600));
+  syncWindowModeFields();
+
   el.selectScope.value = st.quotaScope;
   el.selectCacheWeight.value = String(st.cacheWeight);
   el.selectRefreshSec.value = String(st.autoRefreshSec);
@@ -366,6 +417,7 @@ el.autoRefreshToggle.addEventListener('change', () => {
 
 el.openSettingsBtn.addEventListener('click', openSettingsModal);
 el.closeSettingsBtn.addEventListener('click', closeSettingsModal);
+el.selectWindowMode.addEventListener('change', syncWindowModeFields);
 el.settingsModal.addEventListener('click', (e) => {
   if (e.target === el.settingsModal) closeSettingsModal();
 });
@@ -373,6 +425,14 @@ el.settingsModal.addEventListener('click', (e) => {
 el.saveSettingsBtn.addEventListener('click', async () => {
   const lim5 = Math.max(1, Number(el.inputLimit5h.value) || 20) * 1_000_000;
   const lim7 = Math.max(1, Number(el.inputLimit7d.value) || 100) * 1_000_000;
+  const windowMode = el.selectWindowMode.value === 'fixed' ? 'fixed' : 'rolling';
+  const nowSec = Math.floor(Date.now() / 1000);
+  const h5 = Math.max(0, Number(el.inputReset5hHours.value) || 0);
+  const m5 = Math.max(0, Number(el.inputReset5hMins.value) || 0);
+  const d7 = Math.max(0, Number(el.inputReset7dDays.value) || 0);
+  const h7 = Math.max(0, Number(el.inputReset7dHours.value) || 0);
+  const reset5hAtSec = windowMode === 'fixed' ? nowSec + h5 * 3600 + m5 * 60 : null;
+  const reset7dAtSec = windowMode === 'fixed' ? nowSec + d7 * 86400 + h7 * 3600 : null;
   const scope = el.selectScope.value === 'all' ? 'all' : 'gemini';
   const weight = Number(el.selectCacheWeight.value);
   const sec = Number(el.selectRefreshSec.value) || 15;
@@ -380,6 +440,9 @@ el.saveSettingsBtn.addEventListener('click', async () => {
   await saveSettings({
     limit5h: lim5,
     limit7d: lim7,
+    windowMode,
+    reset5hAtSec,
+    reset7dAtSec,
     quotaScope: scope,
     cacheWeight: Number.isFinite(weight) ? weight : 1.0,
     autoRefreshSec: sec,
@@ -391,6 +454,9 @@ el.resetSettingsBtn.addEventListener('click', async () => {
   await saveSettings({
     limit5h: 20_000_000,
     limit7d: 100_000_000,
+    windowMode: 'rolling',
+    reset5hAtSec: null,
+    reset7dAtSec: null,
     quotaScope: 'gemini',
     cacheWeight: 1.0,
     autoRefresh: true,

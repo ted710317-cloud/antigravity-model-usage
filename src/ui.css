@@ -521,6 +521,22 @@ body {
   color: var(--text-muted);
 }
 
+.inline-pair {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr auto;
+  align-items: center;
+  gap: 8px;
+}
+
+.inline-pair span {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.hidden {
+  display: none !important;
+}
+
 .modal-actions {
   display: flex;
   align-items: center;
