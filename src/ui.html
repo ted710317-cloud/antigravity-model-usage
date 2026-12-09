@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="zh-Hant" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Model 用量監控</title>
+  <style>__INLINE_CSS__</style>
+</head>
+<body>
+  <div class="container">
+    <header class="header">
+      <div class="header-left">
+        <h1>Model 用量監控</h1>
+        <div id="lastUpdated" class="header-sub">最後更新: 載入中...</div>
+      </div>
+      <div class="header-actions">
+        <label class="toggle-label">
+          <input type="checkbox" id="autoRefreshToggle" checked />
+          <span>自動更新</span>
+        </label>
+        <button id="refreshBtn" class="btn" type="button">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+            <polyline points="21 3 21 9 15 9" />
+          </svg>
+          <span>重新整理</span>
+        </button>
+      </div>
+    </header>
+
+    <section class="panel">
+      <div class="panel-header">
+        <div class="panel-title-group">
+          <span id="quotaTitle" class="panel-title">Gemini 帳戶額度剩餘估算</span>
+          <span class="badge">非官方估算</span>
+        </div>
+        <button id="openSettingsBtn" class="btn btn-ghost" type="button">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="3" />
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+          </svg>
+          <span>設定上限</span>
+        </button>
+      </div>
+
+      <div class="quota-grid">
+        <div id="quota5hCard" class="quota-card"></div>
+        <div id="quota7dCard" class="quota-card"></div>
+      </div>
+    </section>
+
+    <div class="section-header">
+      <span class="panel-title">詳細用量分析區間</span>
+      <div class="range-pills" role="tablist">
+        <button class="range-pill" data-range="5h" type="button">5 小時</button>
+        <button class="range-pill active" data-range="24h" type="button">24 小時</button>
+        <button class="range-pill" data-range="7d" type="button">7 天</button>
+        <button class="range-pill" data-range="30d" type="button">30 天</button>
+        <button class="range-pill" data-range="all" type="button">全部</button>
+      </div>
+    </div>
+
+    <div class="kpi-grid">
+      <div class="kpi-card">
+        <div class="kpi-label">總 Token 用量</div>
+        <div id="kpiTotal" class="kpi-value">--</div>
+        <div id="kpiTotalSub" class="kpi-sub">--</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">快取命中率</div>
+        <div id="kpiCacheRate" class="kpi-value">--</div>
+        <div id="kpiCacheSub" class="kpi-sub">--</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">新輸入 Tokens</div>
+        <div id="kpiInput" class="kpi-value">--</div>
+        <div id="kpiInputSub" class="kpi-sub">所有非快取新輸入</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">模型輸出 Tokens</div>
+        <div id="kpiOutput" class="kpi-value">--</div>
+        <div id="kpiOutputSub" class="kpi-sub">包含思考與回覆</div>
+      </div>
+    </div>
+
+    <section class="panel">
+      <div class="panel-header">
+        <span class="panel-title">各 Model 用量分佈</span>
+        <span id="modelCountBadge" class="badge">0 個模型</span>
+      </div>
+      <div id="modelList" class="model-list">
+        <div class="empty-state">正在讀取本機對話資料庫...</div>
+      </div>
+    </section>
+  </div>
+
+  <div id="settingsModal" class="modal-backdrop" role="dialog" aria-modal="true">
+    <div class="modal">
+      <div class="modal-header">
+        <h3>額度估算與更新設定</h3>
+        <button id="closeSettingsBtn" class="btn btn-ghost" type="button">✕</button>
+      </div>
+      <div class="form-group">
+        <label for="inputLimit5h">每 5 小時滾動上限 (單位: M Tokens)</label>
+        <input id="inputLimit5h" type="number" min="1" step="1" value="20" />
+        <div class="form-hint">預設 20M（依個人方案與實際耗用量調整）</div>
+      </div>
+      <div class="form-group">
+        <label for="inputLimit7d">每週 (7 天) 滾動上限 (單位: M Tokens)</label>
+        <input id="inputLimit7d" type="number" min="1" step="5" value="100" />
+        <div class="form-hint">預設 100M</div>
+      </div>
+      <div class="form-group">
+        <label for="selectScope">滾動額度統計範圍</label>
+        <select id="selectScope">
+          <option value="gemini">僅統計 Gemini 系列模型</option>
+          <option value="all">統計所有模型 (含 Claude / GPT)</option>
+        </select>
+      </div>
+      <div class="form-group">
+        <label for="selectCacheWeight">快取讀取 (Cache Read) 計入權重</label>
+        <select id="selectCacheWeight">
+          <option value="1">100%（總 Token 用量全額計入）</option>
+          <option value="0.1">10%（依常見快取折價權重估算）</option>
+          <option value="0">0%（僅計算新輸入 + 輸出）</option>
+        </select>
+      </div>
+      <div class="form-group">
+        <label for="selectRefreshSec">自動更新間隔</label>
+        <select id="selectRefreshSec">
+          <option value="10">每 10 秒</option>
+          <option value="15">每 15 秒</option>
+          <option value="30">每 30 秒</option>
+          <option value="60">每 60 秒</option>
+        </select>
+      </div>
+      <div class="modal-actions">
+        <button id="resetSettingsBtn" class="btn" type="button">還原預設</button>
+        <button id="saveSettingsBtn" class="btn btn-primary" type="button">儲存設定</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module">__INLINE_JS__</script>
+</body>
+</html>

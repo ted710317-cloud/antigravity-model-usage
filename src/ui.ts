@@ -1,0 +1,438 @@
+import {
+  App,
+  applyDocumentTheme,
+  applyHostStyleVariables,
+} from '@modelcontextprotocol/ext-apps';
+
+interface QuotaWindow {
+  limit: number;
+  used: number;
+  remaining: number;
+  remainingPct: number;
+  usedPct: number;
+  newInput: number;
+  cacheRead: number;
+  output: number;
+  calls: number;
+  oldestTs: number | null;
+  windowSec: number;
+  releaseAtSec: number | null;
+}
+
+interface ModelRow {
+  modelName: string;
+  isGemini: boolean;
+  calls: number;
+  conversations: number;
+  inputTokens: number;
+  cacheTokens: number;
+  outputTokens: number;
+  thinkingTokens: number;
+  responseTokens: number;
+  totalTokens: number;
+  sharePct: number;
+}
+
+interface DashboardSettings {
+  limit5h: number;
+  limit7d: number;
+  quotaScope: 'gemini' | 'all';
+  cacheWeight: number;
+  autoRefresh: boolean;
+  autoRefreshSec: number;
+}
+
+interface DashboardData {
+  updatedAt: string;
+  range: string;
+  settings: DashboardSettings;
+  quota: {
+    rolling5h: QuotaWindow;
+    rolling7d: QuotaWindow;
+  };
+  summary: {
+    totalTokens: number;
+    calls: number;
+    conversations: number;
+    cacheHitRate: number;
+    cacheRead: number;
+    newInput: number;
+    output: number;
+    thinking: number;
+    response: number;
+  };
+  models: ModelRow[];
+}
+
+const app = new App({ name: 'Model Usage', version: '1.0.0' }, {});
+
+let currentRange = '24h';
+let currentData: DashboardData | null = null;
+let autoTimer: number | null = null;
+let isFetching = false;
+
+const el = {
+  lastUpdated: document.getElementById('lastUpdated')!,
+  autoRefreshToggle: document.getElementById('autoRefreshToggle') as HTMLInputElement,
+  refreshBtn: document.getElementById('refreshBtn') as HTMLButtonElement,
+  quotaTitle: document.getElementById('quotaTitle')!,
+  quota5hCard: document.getElementById('quota5hCard')!,
+  quota7dCard: document.getElementById('quota7dCard')!,
+  kpiTotal: document.getElementById('kpiTotal')!,
+  kpiTotalSub: document.getElementById('kpiTotalSub')!,
+  kpiCacheRate: document.getElementById('kpiCacheRate')!,
+  kpiCacheSub: document.getElementById('kpiCacheSub')!,
+  kpiInput: document.getElementById('kpiInput')!,
+  kpiInputSub: document.getElementById('kpiInputSub')!,
+  kpiOutput: document.getElementById('kpiOutput')!,
+  kpiOutputSub: document.getElementById('kpiOutputSub')!,
+  modelCountBadge: document.getElementById('modelCountBadge')!,
+  modelList: document.getElementById('modelList')!,
+  settingsModal: document.getElementById('settingsModal')!,
+  openSettingsBtn: document.getElementById('openSettingsBtn')!,
+  closeSettingsBtn: document.getElementById('closeSettingsBtn')!,
+  saveSettingsBtn: document.getElementById('saveSettingsBtn')!,
+  resetSettingsBtn: document.getElementById('resetSettingsBtn')!,
+  inputLimit5h: document.getElementById('inputLimit5h') as HTMLInputElement,
+  inputLimit7d: document.getElementById('inputLimit7d') as HTMLInputElement,
+  selectScope: document.getElementById('selectScope') as HTMLSelectElement,
+  selectCacheWeight: document.getElementById('selectCacheWeight') as HTMLSelectElement,
+  selectRefreshSec: document.getElementById('selectRefreshSec') as HTMLSelectElement,
+};
+
+function fmtTokens(n: number): string {
+  if (!Number.isFinite(n) || n <= 0) return '0';
+  if (n >= 1_000_000_000) return `${(n / 1_000_000_000).toFixed(2)}B`;
+  if (n >= 10_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
+  if (n >= 10_000) return `${(n / 1_000).toFixed(1)}K`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
+  return String(Math.round(n));
+}
+
+function fmtLimit(n: number): string {
+  if (n >= 1_000_000 && n % 1_000_000 === 0) return `${n / 1_000_000}M`;
+  return fmtTokens(n);
+}
+
+function fmtTimeOnly(date: Date): string {
+  return date.toLocaleTimeString('zh-TW', {
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: true,
+  });
+}
+
+function fmtShortClock(epochSec: number): string {
+  return new Date(epochSec * 1000).toLocaleTimeString('zh-TW', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+  });
+}
+
+function fmtReleaseText(releaseAtSec: number | null, isWeekly: boolean): string {
+  if (!releaseAtSec) {
+    return isWeekly ? '目前 7 天內無滾動用量' : '目前 5 小時內無滾動用量';
+  }
+  const nowSec = Math.floor(Date.now() / 1000);
+  const diff = Math.max(0, releaseAtSec - nowSec);
+  if (diff <= 0) {
+    return '滾動窗口額度即將釋放';
+  }
+  const days = Math.floor(diff / 86400);
+  const hours = Math.floor((diff % 86400) / 3600);
+  const mins = Math.floor((diff % 3600) / 60);
+  if (days > 0) {
+    return `最早用量將於 ${days} 天 ${hours} 小時後開始釋放`;
+  }
+  return `最早用量將於 ${hours} 小時 ${mins} 分後開始釋放 (${fmtShortClock(releaseAtSec)})`;
+}
+
+function colorForModel(name: string, idx: number): string {
+  const low = name.toLowerCase();
+  if (low.includes('claude') && low.includes('opus')) return '#a855f7';
+  if (low.includes('claude')) return '#8b5cf6';
+  if (low.includes('tiered') || low.includes('argon')) return '#f97316';
+  if (low.includes('flash') || low.includes('medium')) return '#10b981';
+  if (low.includes('low')) return '#f43f5e';
+  if (low.includes('gemini')) return '#3b82f6';
+  const palette = ['#3b82f6', '#a855f7', '#10b981', '#f97316', '#f43f5e', '#06b6d4'];
+  return palette[idx % palette.length];
+}
+
+function escapeHtml(s: string): string {
+  return s
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function renderQuotaCard(container: HTMLElement, title: string, subtitle: string, q: QuotaWindow, isWeekly: boolean) {
+  const tone = q.remainingPct >= 40 ? 'green' : q.remainingPct >= 15 ? 'amber' : 'red';
+  const fillWidth = Math.max(0, Math.min(100, q.remainingPct));
+
+  container.innerHTML = `
+    <div class="quota-top">
+      <div>
+        <div class="quota-name">${escapeHtml(title)}</div>
+        <div class="quota-sub">${escapeHtml(subtitle)}</div>
+      </div>
+      <div class="quota-pct pct-${tone}">剩餘 ${q.remainingPct.toFixed(1)}%</div>
+    </div>
+    <div class="progress-track">
+      <div class="progress-fill fill-${tone}" style="width: ${fillWidth.toFixed(2)}%"></div>
+    </div>
+    <div class="quota-meta-row">
+      <span>已用 ${fmtTokens(q.used)} / 上限 ${fmtLimit(q.limit)}</span>
+      <span style="color: var(--text-muted)">已佔 ${q.usedPct.toFixed(1)}%</span>
+    </div>
+    <div class="quota-meta-row muted">
+      <span>剩餘可用 ${fmtTokens(q.remaining)}</span>
+      <span>新輸入 ${fmtTokens(q.newInput)} &nbsp; 輸出 ${fmtTokens(q.output)}</span>
+    </div>
+    <div class="quota-foot">
+      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <circle cx="12" cy="12" r="9"></circle>
+        <polyline points="12 7 12 12 15 14"></polyline>
+      </svg>
+      <span>${escapeHtml(fmtReleaseText(q.releaseAtSec, isWeekly))}</span>
+    </div>
+  `;
+}
+
+function renderDashboard(data: DashboardData) {
+  currentData = data;
+  currentRange = data.range;
+
+  el.lastUpdated.textContent = `最後更新: ${fmtTimeOnly(new Date(data.updatedAt))}`;
+  el.autoRefreshToggle.checked = data.settings.autoRefresh;
+
+  el.quotaTitle.textContent =
+    data.settings.quotaScope === 'all' ? '全模型帳戶額度剩餘估算' : 'Gemini 帳戶額度剩餘估算';
+
+  renderQuotaCard(
+    el.quota5hCard,
+    '每 5 小時滾動用量',
+    '預估額度參考 (Rolling 5h)',
+    data.quota.rolling5h,
+    false
+  );
+  renderQuotaCard(
+    el.quota7dCard,
+    '每週 (7 天) 用量',
+    '預估額度參考 (Rolling 7d)',
+    data.quota.rolling7d,
+    true
+  );
+
+  document.querySelectorAll<HTMLButtonElement>('.range-pill').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.range === data.range);
+  });
+
+  const s = data.summary;
+  el.kpiTotal.textContent = fmtTokens(s.totalTokens);
+  el.kpiTotalSub.textContent = `呼叫 ${s.calls.toLocaleString()} 次 · ${s.conversations} 個對話`;
+  el.kpiCacheRate.textContent = `${s.cacheHitRate.toFixed(1)}%`;
+  el.kpiCacheSub.textContent = `快取讀取 ${fmtTokens(s.cacheRead)}`;
+  el.kpiInput.textContent = fmtTokens(s.newInput);
+  el.kpiOutput.textContent = fmtTokens(s.output);
+  el.kpiOutputSub.textContent =
+    s.thinking > 0
+      ? `思考 ${fmtTokens(s.thinking)} · 回覆 ${fmtTokens(s.response)}`
+      : '包含思考與回覆';
+
+  el.modelCountBadge.textContent = `${data.models.length} 個模型`;
+  if (data.models.length === 0) {
+    el.modelList.innerHTML = '<div class="empty-state">此區間尚無 Model 用量紀錄</div>';
+  } else {
+    el.modelList.innerHTML = data.models
+      .map((m, idx) => {
+        const color = colorForModel(m.modelName, idx);
+        const barWidth = m.sharePct > 0 ? Math.max(0.6, Math.min(100, m.sharePct)) : 0;
+        const pctStr = m.sharePct >= 10 ? m.sharePct.toFixed(1) : m.sharePct.toFixed(1);
+        return `
+          <div class="model-row">
+            <div class="model-row-top">
+              <div class="model-name-wrap">
+                <span class="model-dot" style="background: ${color}"></span>
+                <span class="model-name" title="${escapeHtml(m.modelName)}">${escapeHtml(m.modelName)}</span>
+              </div>
+              <div class="model-total">
+                ${fmtTokens(m.totalTokens)}<span>(${pctStr}%)</span>
+              </div>
+            </div>
+            <div class="model-bar-track">
+              <div class="model-bar-fill" style="width: ${barWidth.toFixed(2)}%; background: ${color}"></div>
+            </div>
+            <div class="model-sub">
+              <span>對話 ${m.conversations} 個 · 呼叫 ${m.calls} 次</span>
+              <span>輸入 ${fmtTokens(m.inputTokens)}</span>
+              <span>快取 ${fmtTokens(m.cacheTokens)}</span>
+              <span>輸出 ${fmtTokens(m.outputTokens)}</span>
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+  }
+
+  scheduleAutoRefresh();
+}
+
+async function fetchUsage(range: string) {
+  if (isFetching) return;
+  isFetching = true;
+  el.refreshBtn.disabled = true;
+  el.refreshBtn.classList.add('spin');
+  try {
+    const res = await app.callServerTool({
+      name: 'app_get_usage',
+      arguments: { range },
+    });
+    if (res?.structuredContent) {
+      renderDashboard(res.structuredContent as unknown as DashboardData);
+    }
+  } catch (err) {
+    el.lastUpdated.textContent = `更新失敗: ${err instanceof Error ? err.message : String(err)}`;
+  } finally {
+    isFetching = false;
+    el.refreshBtn.disabled = false;
+    el.refreshBtn.classList.remove('spin');
+  }
+}
+
+function scheduleAutoRefresh() {
+  if (autoTimer !== null) {
+    window.clearInterval(autoTimer);
+    autoTimer = null;
+  }
+  const enabled = currentData?.settings.autoRefresh ?? el.autoRefreshToggle.checked;
+  const sec = currentData?.settings.autoRefreshSec ?? 15;
+  if (enabled) {
+    autoTimer = window.setInterval(() => {
+      void fetchUsage(currentRange);
+    }, sec * 1000);
+  }
+}
+
+function openSettingsModal() {
+  if (!currentData) return;
+  const st = currentData.settings;
+  el.inputLimit5h.value = String(Math.round(st.limit5h / 1_000_000));
+  el.inputLimit7d.value = String(Math.round(st.limit7d / 1_000_000));
+  el.selectScope.value = st.quotaScope;
+  el.selectCacheWeight.value = String(st.cacheWeight);
+  el.selectRefreshSec.value = String(st.autoRefreshSec);
+  el.settingsModal.classList.add('open');
+}
+
+function closeSettingsModal() {
+  el.settingsModal.classList.remove('open');
+}
+
+async function saveSettings(partial: Partial<DashboardSettings>) {
+  try {
+    const res = await app.callServerTool({
+      name: 'app_save_settings',
+      arguments: { ...partial, range: currentRange },
+    });
+    if (res?.structuredContent) {
+      renderDashboard(res.structuredContent as unknown as DashboardData);
+    }
+  } catch (err) {
+    el.lastUpdated.textContent = `儲存設定失敗: ${err instanceof Error ? err.message : String(err)}`;
+  }
+}
+
+// Wire DOM events
+document.querySelectorAll<HTMLButtonElement>('.range-pill').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const r = btn.dataset.range || '24h';
+    currentRange = r;
+    void fetchUsage(r);
+  });
+});
+
+el.refreshBtn.addEventListener('click', () => {
+  void fetchUsage(currentRange);
+});
+
+el.autoRefreshToggle.addEventListener('change', () => {
+  void saveSettings({ autoRefresh: el.autoRefreshToggle.checked });
+});
+
+el.openSettingsBtn.addEventListener('click', openSettingsModal);
+el.closeSettingsBtn.addEventListener('click', closeSettingsModal);
+el.settingsModal.addEventListener('click', (e) => {
+  if (e.target === el.settingsModal) closeSettingsModal();
+});
+
+el.saveSettingsBtn.addEventListener('click', async () => {
+  const lim5 = Math.max(1, Number(el.inputLimit5h.value) || 20) * 1_000_000;
+  const lim7 = Math.max(1, Number(el.inputLimit7d.value) || 100) * 1_000_000;
+  const scope = el.selectScope.value === 'all' ? 'all' : 'gemini';
+  const weight = Number(el.selectCacheWeight.value);
+  const sec = Number(el.selectRefreshSec.value) || 15;
+  closeSettingsModal();
+  await saveSettings({
+    limit5h: lim5,
+    limit7d: lim7,
+    quotaScope: scope,
+    cacheWeight: Number.isFinite(weight) ? weight : 1.0,
+    autoRefreshSec: sec,
+  });
+});
+
+el.resetSettingsBtn.addEventListener('click', async () => {
+  closeSettingsModal();
+  await saveSettings({
+    limit5h: 20_000_000,
+    limit7d: 100_000_000,
+    quotaScope: 'gemini',
+    cacheWeight: 1.0,
+    autoRefresh: true,
+    autoRefreshSec: 15,
+  });
+});
+
+function applyHostContext(ctx: ReturnType<App['getHostContext']>) {
+  if (!ctx) return;
+  if (ctx.theme) {
+    document.documentElement.setAttribute('data-theme', ctx.theme);
+    applyDocumentTheme(ctx.theme);
+  }
+  if (ctx.styles?.variables) {
+    applyHostStyleVariables(ctx.styles.variables);
+  }
+}
+
+// Register handlers BEFORE connect()
+app.ontoolinput = ({ arguments: args }) => {
+  if (args && typeof args.range === 'string') {
+    currentRange = args.range;
+  }
+};
+
+app.ontoolresult = (result) => {
+  if (result?.structuredContent) {
+    renderDashboard(result.structuredContent as unknown as DashboardData);
+  }
+};
+
+app.onhostcontextchanged = (ctx) => {
+  applyHostContext(ctx);
+};
+
+async function init() {
+  await app.connect();
+  applyHostContext(app.getHostContext());
+  // Ensure fresh fetch if opened directly without cached structuredContent
+  if (!currentData) {
+    await fetchUsage(currentRange);
+  }
+}
+
+void init();

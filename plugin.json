@@ -1,0 +1,14 @@
+{
+  "name": "model-usage",
+  "displayName": "Model Usage",
+  "description": "Monitor Antigravity model token usage, cache hit rate, rolling 5h/7d Gemini quota estimates, and per-model breakdown in a live dashboard.",
+  "logo": "assets/logo.svg",
+  "version": "1.0.0",
+  "repository": "https://github.com/ted710317-cloud/antigravity-model-usage",
+  "homepage": "https://github.com/ted710317-cloud/antigravity-model-usage",
+  "suggestedPrompts": [
+    "開啟 Model 用量監控儀表板",
+    "查看過去 24 小時各 Model 的 Token 用量與快取命中率",
+    "檢查目前每 5 小時與每週的 Gemini 滾動額度剩餘估算"
+  ]
+}
