@@ -251,7 +251,8 @@ export class UsageStore {
       CREATE TABLE IF NOT EXISTS scanned_files (
         filename TEXT PRIMARY KEY,
         mtime_ms REAL NOT NULL,
-        size INTEGER NOT NULL
+        size INTEGER NOT NULL,
+        sig TEXT
       );
       CREATE TABLE IF NOT EXISTS usage_events (
         filename TEXT NOT NULL,
@@ -274,6 +275,11 @@ export class UsageStore {
         model_name TEXT NOT NULL
       );
     `);
+    // Migrate older scanned_files tables that lack the sig column
+    const cols = this.db.prepare("PRAGMA table_info('scanned_files')").all();
+    if (!cols.some((c) => c.name === 'sig')) {
+      this.db.exec('ALTER TABLE scanned_files ADD COLUMN sig TEXT;');
+    }
   }
 
   loadSettings() {
@@ -335,15 +341,25 @@ export class UsageStore {
       const full = path.join(this.conversationsDir, ent.name);
       try {
         const st = fs.statSync(full);
-        diskFiles.set(ent.name, { full, mtimeMs: st.mtimeMs, size: st.size });
+        let walMtime = 0;
+        let walSize = 0;
+        try {
+          const wst = fs.statSync(`${full}-wal`);
+          walMtime = wst.mtimeMs;
+          walSize = wst.size;
+        } catch {
+          // no -wal file
+        }
+        const sig = `${st.mtimeMs}:${st.size}:${walMtime}:${walSize}`;
+        diskFiles.set(ent.name, { full, mtimeMs: st.mtimeMs, size: st.size, sig });
       } catch {
         // file disappeared mid-scan
       }
     }
 
     const cachedFiles = new Map();
-    for (const row of this.db.prepare('SELECT filename, mtime_ms, size FROM scanned_files').all()) {
-      cachedFiles.set(row.filename, { mtimeMs: row.mtime_ms, size: row.size });
+    for (const row of this.db.prepare('SELECT filename, mtime_ms, size, sig FROM scanned_files').all()) {
+      cachedFiles.set(row.filename, { mtimeMs: row.mtime_ms, size: row.size, sig: row.sig || null });
     }
 
     const enumMap = new Map(Object.entries(DEFAULT_MODEL_ENUM_MAP));
@@ -354,7 +370,7 @@ export class UsageStore {
     const toParse = [];
     for (const [name, info] of diskFiles) {
       const prev = cachedFiles.get(name);
-      if (!prev || prev.mtimeMs !== info.mtimeMs || prev.size !== info.size) {
+      if (!prev || !prev.sig || prev.sig !== info.sig) {
         toParse.push({ name, ...info });
       }
     }
@@ -373,7 +389,7 @@ export class UsageStore {
     const delEventsStmt = this.db.prepare('DELETE FROM usage_events WHERE filename = ?');
     const delFileStmt = this.db.prepare('DELETE FROM scanned_files WHERE filename = ?');
     const upsertFileStmt = this.db.prepare(
-      'INSERT OR REPLACE INTO scanned_files (filename, mtime_ms, size) VALUES (?, ?, ?)'
+      'INSERT OR REPLACE INTO scanned_files (filename, mtime_ms, size, sig) VALUES (?, ?, ?, ?)'
     );
     const insertEventStmt = this.db.prepare(`
       INSERT OR REPLACE INTO usage_events (
@@ -498,7 +514,7 @@ export class UsageStore {
             ev.response
           );
         }
-        upsertFileStmt.run(file.name, file.mtimeMs, file.size);
+        upsertFileStmt.run(file.name, file.mtimeMs, file.size, file.sig);
       }
       this.db.exec('COMMIT');
     } catch (err) {
