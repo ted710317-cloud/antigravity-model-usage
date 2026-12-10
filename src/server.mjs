@@ -46,7 +46,7 @@ function formatSummaryText(data) {
   const q7 = data.quota.rolling7d;
   const s = data.summary;
   const lines = [
-    `Model 用量監控 (${data.range})`,
+    `Model 用量監控 [${data.settings.activeProfile?.name || '預設'}] (${data.range})`,
     `- 5 小時${q5.mode === 'fixed' ? '固定週期' : '滾動'}額度: 已用 ${fmt(q5.used)} / ${fmt(q5.limit)} (剩餘 ${q5.remainingPct.toFixed(1)}%)`,
     `- 7 天${q7.mode === 'fixed' ? '固定週期' : '滾動'}額度: 已用 ${fmt(q7.used)} / ${fmt(q7.limit)} (剩餘 ${q7.remainingPct.toFixed(1)}%)`,
     `- 區間總用量: ${fmt(s.totalTokens)} (${s.calls} 次呼叫, ${s.conversations} 個對話)`,
@@ -175,6 +175,7 @@ registerAppTool(
       windowMode: z.enum(['rolling', 'fixed']).optional(),
       reset5hAtSec: z.number().nullable().optional(),
       reset7dAtSec: z.number().nullable().optional(),
+      analysisScope: z.enum(['account', 'all']).optional(),
       autoRefresh: z.boolean().optional(),
       autoRefreshSec: z.number().min(5).max(300).optional(),
       range: z.enum(['5h', '24h', '7d', '30d', 'all']).optional(),
@@ -191,6 +192,102 @@ registerAppTool(
     const data = store.getDashboardData(range || '24h');
     return {
       content: [{ type: 'text', text: 'saved' }],
+      structuredContent: data,
+    };
+  }
+);
+
+registerAppTool(
+  server,
+  'app_switch_account',
+  {
+    title: 'Switch Account Profile',
+    description: 'Internal app tool to switch active tracking account profile.',
+    inputSchema: z.object({
+      profileId: z.string(),
+      backdateMinutes: z.number().min(0).max(10080).optional(),
+      range: z.enum(['5h', '24h', '7d', '30d', 'all']).optional(),
+    }),
+    _meta: {
+      ui: {
+        visibility: ['app'],
+      },
+    },
+  },
+  async (args) => {
+    store.switchAccount(args.profileId, args.backdateMinutes || 0);
+    const data = store.getDashboardData(args?.range || '24h');
+    return {
+      content: [{ type: 'text', text: 'switched' }],
+      structuredContent: data,
+    };
+  }
+);
+
+registerAppTool(
+  server,
+  'app_create_account',
+  {
+    title: 'Create Account Profile',
+    description: 'Internal app tool to create a new account profile and switch to it.',
+    inputSchema: z.object({
+      name: z.string(),
+      limit5h: z.number().positive().optional(),
+      limit7d: z.number().positive().optional(),
+      quotaScope: z.enum(['gemini', 'all']).optional(),
+      cacheWeight: z.number().min(0).max(1).optional(),
+      windowMode: z.enum(['rolling', 'fixed']).optional(),
+      reset5hAtSec: z.number().nullable().optional(),
+      reset7dAtSec: z.number().nullable().optional(),
+      backdateMinutes: z.number().min(0).max(10080).optional(),
+      range: z.enum(['5h', '24h', '7d', '30d', 'all']).optional(),
+    }),
+    _meta: {
+      ui: {
+        visibility: ['app'],
+      },
+    },
+  },
+  async (args) => {
+    const { range, ...input } = args;
+    store.createAccount(input);
+    const data = store.getDashboardData(range || '24h');
+    return {
+      content: [{ type: 'text', text: 'created' }],
+      structuredContent: data,
+    };
+  }
+);
+
+registerAppTool(
+  server,
+  'app_manage_account',
+  {
+    title: 'Manage Account Profile',
+    description: 'Internal app tool to rename, delete, or reset baseline for an account profile.',
+    inputSchema: z.object({
+      action: z.enum(['rename', 'delete', 'reset']),
+      profileId: z.string(),
+      name: z.string().optional(),
+      range: z.enum(['5h', '24h', '7d', '30d', 'all']).optional(),
+    }),
+    _meta: {
+      ui: {
+        visibility: ['app'],
+      },
+    },
+  },
+  async (args) => {
+    if (args.action === 'rename' && args.name) {
+      store.renameAccount(args.profileId, args.name);
+    } else if (args.action === 'delete') {
+      store.deleteAccount(args.profileId);
+    } else if (args.action === 'reset') {
+      store.resetAccountBaseline(args.profileId);
+    }
+    const data = store.getDashboardData(args?.range || '24h');
+    return {
+      content: [{ type: 'text', text: 'updated' }],
       structuredContent: data,
     };
   }

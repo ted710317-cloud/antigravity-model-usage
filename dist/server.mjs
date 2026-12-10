@@ -36694,7 +36694,9 @@ var DEFAULT_MODEL_ENUM_MAP = {
   MODEL_PLACEHOLDER_M527: "Gemini 4 Hydrogen (Low)",
   MODEL_PLACEHOLDER_M530: "Gemini 4 Hydrogen Tiered (High)"
 };
-var DEFAULT_SETTINGS = {
+var DEFAULT_PROFILE = {
+  id: "default",
+  name: "\u5E33\u865F 1 (\u9810\u8A2D)",
   limit5h: 2e7,
   limit7d: 1e8,
   quotaScope: "gemini",
@@ -36704,7 +36706,14 @@ var DEFAULT_SETTINGS = {
   windowMode: "rolling",
   // 'rolling' | 'fixed'
   reset5hAtSec: null,
-  reset7dAtSec: null,
+  reset7dAtSec: null
+};
+var DEFAULT_SETTINGS = {
+  activeProfileId: "default",
+  profiles: [{ ...DEFAULT_PROFILE }],
+  sessions: [{ profileId: "default", startTs: 0, endTs: null }],
+  analysisScope: "account",
+  // 'account' | 'all'
   autoRefresh: true,
   autoRefreshSec: 15
 };
@@ -36939,49 +36948,199 @@ var UsageStore = class {
       this.db.exec("ALTER TABLE scanned_files ADD COLUMN sig TEXT;");
     }
   }
+  sanitizeProfile(raw, fallback = DEFAULT_PROFILE) {
+    const p = { ...fallback, ...raw || {} };
+    p.id = typeof p.id === "string" && p.id.trim() ? p.id.trim() : fallback.id;
+    p.name = typeof p.name === "string" && p.name.trim() ? p.name.trim() : fallback.name;
+    if (typeof p.limit5h !== "number" || !Number.isFinite(p.limit5h) || p.limit5h <= 0) {
+      p.limit5h = fallback.limit5h;
+    }
+    if (typeof p.limit7d !== "number" || !Number.isFinite(p.limit7d) || p.limit7d <= 0) {
+      p.limit7d = fallback.limit7d;
+    }
+    if (p.quotaScope !== "gemini" && p.quotaScope !== "all") {
+      p.quotaScope = fallback.quotaScope;
+    }
+    if (typeof p.cacheWeight !== "number" || !Number.isFinite(p.cacheWeight) || p.cacheWeight < 0 || p.cacheWeight > 1) {
+      p.cacheWeight = fallback.cacheWeight;
+    }
+    if (p.windowMode !== "rolling" && p.windowMode !== "fixed") {
+      p.windowMode = fallback.windowMode;
+    }
+    if (p.reset5hAtSec !== null && (typeof p.reset5hAtSec !== "number" || !Number.isFinite(p.reset5hAtSec) || p.reset5hAtSec <= 0)) {
+      p.reset5hAtSec = fallback.reset5hAtSec;
+    }
+    if (p.reset7dAtSec !== null && (typeof p.reset7dAtSec !== "number" || !Number.isFinite(p.reset7dAtSec) || p.reset7dAtSec <= 0)) {
+      p.reset7dAtSec = fallback.reset7dAtSec;
+    }
+    return p;
+  }
+  normalizeSettings(raw) {
+    const parsed = raw && typeof raw === "object" ? raw : {};
+    let profiles;
+    if (Array.isArray(parsed.profiles) && parsed.profiles.length > 0) {
+      profiles = parsed.profiles.map(
+        (p, idx) => this.sanitizeProfile(p, { ...DEFAULT_PROFILE, id: `acc_${idx + 1}`, name: `\u5E33\u865F ${idx + 1}` })
+      );
+    } else {
+      profiles = [this.sanitizeProfile(parsed, DEFAULT_PROFILE)];
+    }
+    const activeProfileId = profiles.some((p) => p.id === parsed.activeProfileId) ? parsed.activeProfileId : profiles[0].id;
+    let sessions = Array.isArray(parsed.sessions) ? parsed.sessions.filter((s) => s && typeof s.profileId === "string" && typeof s.startTs === "number").map((s) => ({
+      profileId: s.profileId,
+      startTs: Math.max(0, Math.floor(s.startTs)),
+      endTs: typeof s.endTs === "number" && Number.isFinite(s.endTs) ? Math.floor(s.endTs) : null
+    })) : [{ profileId: activeProfileId, startTs: 0, endTs: null }];
+    if (sessions.length === 0) {
+      sessions = [{ profileId: activeProfileId, startTs: 0, endTs: null }];
+    }
+    const analysisScope = parsed.analysisScope === "all" ? "all" : "account";
+    const autoRefresh = parsed.autoRefresh !== void 0 ? Boolean(parsed.autoRefresh) : DEFAULT_SETTINGS.autoRefresh;
+    const autoRefreshSec = typeof parsed.autoRefreshSec === "number" && parsed.autoRefreshSec >= 5 && parsed.autoRefreshSec <= 300 ? parsed.autoRefreshSec : DEFAULT_SETTINGS.autoRefreshSec;
+    const activeProfile = profiles.find((p) => p.id === activeProfileId) || profiles[0];
+    return {
+      activeProfileId,
+      activeProfile,
+      profiles,
+      sessions,
+      analysisScope,
+      autoRefresh,
+      autoRefreshSec,
+      // Expose active profile quota settings at top level for compatibility
+      limit5h: activeProfile.limit5h,
+      limit7d: activeProfile.limit7d,
+      quotaScope: activeProfile.quotaScope,
+      cacheWeight: activeProfile.cacheWeight,
+      windowMode: activeProfile.windowMode,
+      reset5hAtSec: activeProfile.reset5hAtSec,
+      reset7dAtSec: activeProfile.reset7dAtSec
+    };
+  }
+  writeSettingsStore(state) {
+    const toPersist = {
+      activeProfileId: state.activeProfileId,
+      profiles: state.profiles,
+      sessions: state.sessions,
+      analysisScope: state.analysisScope,
+      autoRefresh: state.autoRefresh,
+      autoRefreshSec: state.autoRefreshSec
+    };
+    fs.writeFileSync(this.settingsPath, JSON.stringify(toPersist, null, 2), "utf8");
+    return this.normalizeSettings(toPersist);
+  }
   loadSettings() {
     try {
       if (fs.existsSync(this.settingsPath)) {
         const parsed = JSON.parse(fs.readFileSync(this.settingsPath, "utf8"));
-        return { ...DEFAULT_SETTINGS, ...parsed };
+        return this.normalizeSettings(parsed);
       }
     } catch {
     }
-    return { ...DEFAULT_SETTINGS };
+    return this.normalizeSettings(DEFAULT_SETTINGS);
   }
   saveSettings(partial2) {
     const current = this.loadSettings();
+    const updatedProfiles = current.profiles.map(
+      (p) => p.id === current.activeProfileId ? this.sanitizeProfile({ ...p, ...partial2 || {} }, p) : p
+    );
     const next = {
-      ...current,
-      ...partial2
+      activeProfileId: current.activeProfileId,
+      profiles: updatedProfiles,
+      sessions: current.sessions,
+      analysisScope: partial2?.analysisScope === "all" ? "all" : partial2?.analysisScope === "account" ? "account" : current.analysisScope,
+      autoRefresh: partial2?.autoRefresh !== void 0 ? Boolean(partial2.autoRefresh) : current.autoRefresh,
+      autoRefreshSec: typeof partial2?.autoRefreshSec === "number" && partial2.autoRefreshSec >= 5 && partial2.autoRefreshSec <= 300 ? partial2.autoRefreshSec : current.autoRefreshSec
     };
-    if (typeof next.limit5h !== "number" || !Number.isFinite(next.limit5h) || next.limit5h <= 0) {
-      next.limit5h = current.limit5h;
+    return this.writeSettingsStore(next);
+  }
+  applyAccountSwitch(state, targetProfileId, switchTs) {
+    const t = Math.max(0, Math.floor(switchTs));
+    const trimmed = [];
+    for (const s of state.sessions) {
+      if (s.startTs >= t) continue;
+      const cappedEnd = s.endTs === null ? t : Math.min(s.endTs, t);
+      if (cappedEnd > s.startTs) {
+        trimmed.push({ profileId: s.profileId, startTs: s.startTs, endTs: cappedEnd });
+      }
     }
-    if (typeof next.limit7d !== "number" || !Number.isFinite(next.limit7d) || next.limit7d <= 0) {
-      next.limit7d = current.limit7d;
+    trimmed.push({ profileId: targetProfileId, startTs: t, endTs: null });
+    return {
+      ...state,
+      activeProfileId: targetProfileId,
+      sessions: trimmed
+    };
+  }
+  switchAccount(targetProfileId, backdateMinutes = 0) {
+    const current = this.loadSettings();
+    if (!current.profiles.some((p) => p.id === targetProfileId)) {
+      throw new Error(`\u627E\u4E0D\u5230\u5E33\u865F: ${targetProfileId}`);
     }
-    if (next.quotaScope !== "gemini" && next.quotaScope !== "all") {
-      next.quotaScope = current.quotaScope;
+    const nowSec = Math.floor(Date.now() / 1e3);
+    const t = nowSec - Math.max(0, Math.round((backdateMinutes || 0) * 60));
+    const next = this.applyAccountSwitch(current, targetProfileId, t);
+    return this.writeSettingsStore(next);
+  }
+  createAccount(input2) {
+    const current = this.loadSettings();
+    const name = typeof input2?.name === "string" && input2.name.trim() ? input2.name.trim() : `\u5E33\u865F ${current.profiles.length + 1}`;
+    const id = `acc_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const newProfile = this.sanitizeProfile(
+      {
+        id,
+        name,
+        limit5h: input2?.limit5h ?? current.activeProfile.limit5h,
+        limit7d: input2?.limit7d ?? current.activeProfile.limit7d,
+        quotaScope: input2?.quotaScope ?? current.activeProfile.quotaScope,
+        cacheWeight: input2?.cacheWeight ?? current.activeProfile.cacheWeight,
+        windowMode: input2?.windowMode ?? "rolling",
+        reset5hAtSec: input2?.reset5hAtSec ?? null,
+        reset7dAtSec: input2?.reset7dAtSec ?? null
+      },
+      DEFAULT_PROFILE
+    );
+    const nowSec = Math.floor(Date.now() / 1e3);
+    const t = nowSec - Math.max(0, Math.round((input2?.backdateMinutes || 0) * 60));
+    const nextState = this.applyAccountSwitch(
+      {
+        ...current,
+        profiles: [...current.profiles, newProfile]
+      },
+      newProfile.id,
+      t
+    );
+    return this.writeSettingsStore(nextState);
+  }
+  renameAccount(profileId, name) {
+    const current = this.loadSettings();
+    const clean = typeof name === "string" ? name.trim() : "";
+    if (!clean) throw new Error("\u5E33\u865F\u540D\u7A31\u4E0D\u53EF\u70BA\u7A7A");
+    const profiles = current.profiles.map((p) => p.id === profileId ? { ...p, name: clean } : p);
+    return this.writeSettingsStore({ ...current, profiles });
+  }
+  deleteAccount(profileId) {
+    const current = this.loadSettings();
+    if (current.profiles.length <= 1) {
+      throw new Error("\u81F3\u5C11\u9808\u4FDD\u7559\u4E00\u500B\u5E33\u865F");
     }
-    if (typeof next.cacheWeight !== "number" || next.cacheWeight < 0 || next.cacheWeight > 1) {
-      next.cacheWeight = current.cacheWeight;
+    const profiles = current.profiles.filter((p) => p.id !== profileId);
+    let sessions = current.sessions.filter((s) => s.profileId !== profileId);
+    let activeProfileId = current.activeProfileId === profileId ? profiles[0].id : current.activeProfileId;
+    if (!sessions.some((s) => s.endTs === null)) {
+      const nowSec = Math.floor(Date.now() / 1e3);
+      sessions.push({ profileId: activeProfileId, startTs: nowSec, endTs: null });
     }
-    if (next.windowMode !== "rolling" && next.windowMode !== "fixed") {
-      next.windowMode = current.windowMode;
+    return this.writeSettingsStore({ ...current, profiles, sessions, activeProfileId });
+  }
+  resetAccountBaseline(profileId) {
+    const current = this.loadSettings();
+    const targetId = profileId || current.activeProfileId;
+    const nowSec = Math.floor(Date.now() / 1e3);
+    let sessions = current.sessions.filter((s) => s.profileId !== targetId);
+    if (targetId === current.activeProfileId) {
+      sessions = sessions.map((s) => s.endTs === null ? { ...s, endTs: nowSec } : s);
+      sessions.push({ profileId: targetId, startTs: nowSec, endTs: null });
     }
-    if (next.reset5hAtSec !== null && (typeof next.reset5hAtSec !== "number" || !Number.isFinite(next.reset5hAtSec) || next.reset5hAtSec <= 0)) {
-      next.reset5hAtSec = current.reset5hAtSec;
-    }
-    if (next.reset7dAtSec !== null && (typeof next.reset7dAtSec !== "number" || !Number.isFinite(next.reset7dAtSec) || next.reset7dAtSec <= 0)) {
-      next.reset7dAtSec = current.reset7dAtSec;
-    }
-    if (typeof next.autoRefreshSec !== "number" || next.autoRefreshSec < 5 || next.autoRefreshSec > 300) {
-      next.autoRefreshSec = current.autoRefreshSec;
-    }
-    next.autoRefresh = Boolean(next.autoRefresh);
-    fs.writeFileSync(this.settingsPath, JSON.stringify(next, null, 2), "utf8");
-    return next;
+    return this.writeSettingsStore({ ...current, sessions });
   }
   syncCache() {
     if (!fs.existsSync(this.conversationsDir)) {
@@ -37173,7 +37332,28 @@ var UsageStore = class {
       resetAtSec: null
     };
   }
-  queryWindowQuota(sinceSec, limit, scope, cacheWeight) {
+  buildIntervalWhere(sessions, profileId) {
+    if (!Array.isArray(sessions) || sessions.length === 0) {
+      return { sql: "1=1", params: [] };
+    }
+    const mine = sessions.filter((s) => s.profileId === profileId);
+    if (mine.length === 0) {
+      return { sql: "1=0", params: [] };
+    }
+    const parts = [];
+    const params = [];
+    for (const s of mine) {
+      if (s.endTs === null) {
+        parts.push("ts >= ?");
+        params.push(s.startTs);
+      } else {
+        parts.push("(ts >= ? AND ts < ?)");
+        params.push(s.startTs, s.endTs);
+      }
+    }
+    return { sql: `(${parts.join(" OR ")})`, params };
+  }
+  queryWindowQuota(sinceSec, limit, scope, cacheWeight, intervalFilter) {
     const scopeClause = scope === "gemini" ? "AND is_gemini = 1" : "";
     const row = this.db.prepare(
       `
@@ -37184,9 +37364,9 @@ var UsageStore = class {
         COUNT(*) AS calls,
         MIN(ts) AS oldest_ts
       FROM usage_events
-      WHERE ts >= ? ${scopeClause}
+      WHERE ts >= ? ${scopeClause} AND ${intervalFilter.sql}
     `
-    ).get(sinceSec);
+    ).get(sinceSec, ...intervalFilter.params);
     const newInput = row.input_tokens || 0;
     const cacheRead = row.cache_tokens || 0;
     const output2 = row.output_tokens || 0;
@@ -37211,15 +37391,28 @@ var UsageStore = class {
     const syncInfo = this.syncCache();
     const settings = this.loadSettings();
     const nowSec = Math.floor(Date.now() / 1e3);
+    const accountFilter = this.buildIntervalWhere(settings.sessions, settings.activeProfileId);
     const w5h = this.resolveCycleWindow(nowSec, 5 * 3600, settings.reset5hAtSec, settings.windowMode);
-    const q5h = this.queryWindowQuota(w5h.sinceSec, settings.limit5h, settings.quotaScope, settings.cacheWeight);
+    const q5h = this.queryWindowQuota(
+      w5h.sinceSec,
+      settings.limit5h,
+      settings.quotaScope,
+      settings.cacheWeight,
+      accountFilter
+    );
     q5h.mode = w5h.mode;
     q5h.windowSec = 5 * 3600;
     q5h.sinceSec = w5h.sinceSec;
     q5h.resetAtSec = w5h.resetAtSec;
     q5h.releaseAtSec = w5h.mode === "fixed" ? w5h.resetAtSec : q5h.oldestTs ? q5h.oldestTs + 5 * 3600 : null;
     const w7d = this.resolveCycleWindow(nowSec, 7 * 86400, settings.reset7dAtSec, settings.windowMode);
-    const q7d = this.queryWindowQuota(w7d.sinceSec, settings.limit7d, settings.quotaScope, settings.cacheWeight);
+    const q7d = this.queryWindowQuota(
+      w7d.sinceSec,
+      settings.limit7d,
+      settings.quotaScope,
+      settings.cacheWeight,
+      accountFilter
+    );
     q7d.mode = w7d.mode;
     q7d.windowSec = 7 * 86400;
     q7d.sinceSec = w7d.sinceSec;
@@ -37234,6 +37427,7 @@ var UsageStore = class {
     };
     const validRange = Object.hasOwn(rangeSecondsMap, range) ? range : "24h";
     const sinceSec = rangeSecondsMap[validRange] > 0 ? nowSec - rangeSecondsMap[validRange] : 0;
+    const analysisFilter = settings.analysisScope === "all" ? { sql: "1=1", params: [] } : accountFilter;
     const totals = this.db.prepare(
       `
       SELECT
@@ -37245,9 +37439,9 @@ var UsageStore = class {
         COALESCE(SUM(thinking_tokens), 0) AS thinking_tokens,
         COALESCE(SUM(response_tokens), 0) AS response_tokens
       FROM usage_events
-      WHERE ts >= ?
+      WHERE ts >= ? AND ${analysisFilter.sql}
     `
-    ).get(sinceSec);
+    ).get(sinceSec, ...analysisFilter.params);
     const newInput = totals.input_tokens || 0;
     const cacheRead = totals.cache_tokens || 0;
     const output2 = totals.output_tokens || 0;
@@ -37266,11 +37460,11 @@ var UsageStore = class {
         COALESCE(SUM(thinking_tokens), 0) AS thinking_tokens,
         COALESCE(SUM(response_tokens), 0) AS response_tokens
       FROM usage_events
-      WHERE ts >= ?
+      WHERE ts >= ? AND ${analysisFilter.sql}
       GROUP BY model_name
       ORDER BY (SUM(input_tokens) + SUM(cache_tokens) + SUM(output_tokens)) DESC
     `
-    ).all(sinceSec);
+    ).all(sinceSec, ...analysisFilter.params);
     const models = modelRows.map((r) => {
       const mTotal = (r.input_tokens || 0) + (r.cache_tokens || 0) + (r.output_tokens || 0);
       return {
@@ -37342,7 +37536,7 @@ function formatSummaryText(data) {
   const q7 = data.quota.rolling7d;
   const s = data.summary;
   const lines = [
-    `Model \u7528\u91CF\u76E3\u63A7 (${data.range})`,
+    `Model \u7528\u91CF\u76E3\u63A7 [${data.settings.activeProfile?.name || "\u9810\u8A2D"}] (${data.range})`,
     `- 5 \u5C0F\u6642${q5.mode === "fixed" ? "\u56FA\u5B9A\u9031\u671F" : "\u6EFE\u52D5"}\u984D\u5EA6: \u5DF2\u7528 ${fmt(q5.used)} / ${fmt(q5.limit)} (\u5269\u9918 ${q5.remainingPct.toFixed(1)}%)`,
     `- 7 \u5929${q7.mode === "fixed" ? "\u56FA\u5B9A\u9031\u671F" : "\u6EFE\u52D5"}\u984D\u5EA6: \u5DF2\u7528 ${fmt(q7.used)} / ${fmt(q7.limit)} (\u5269\u9918 ${q7.remainingPct.toFixed(1)}%)`,
     `- \u5340\u9593\u7E3D\u7528\u91CF: ${fmt(s.totalTokens)} (${s.calls} \u6B21\u547C\u53EB, ${s.conversations} \u500B\u5C0D\u8A71)`,
@@ -37457,6 +37651,7 @@ j(
       windowMode: external_exports.enum(["rolling", "fixed"]).optional(),
       reset5hAtSec: external_exports.number().nullable().optional(),
       reset7dAtSec: external_exports.number().nullable().optional(),
+      analysisScope: external_exports.enum(["account", "all"]).optional(),
       autoRefresh: external_exports.boolean().optional(),
       autoRefreshSec: external_exports.number().min(5).max(300).optional(),
       range: external_exports.enum(["5h", "24h", "7d", "30d", "all"]).optional()
@@ -37473,6 +37668,99 @@ j(
     const data = store.getDashboardData(range || "24h");
     return {
       content: [{ type: "text", text: "saved" }],
+      structuredContent: data
+    };
+  }
+);
+j(
+  server,
+  "app_switch_account",
+  {
+    title: "Switch Account Profile",
+    description: "Internal app tool to switch active tracking account profile.",
+    inputSchema: external_exports.object({
+      profileId: external_exports.string(),
+      backdateMinutes: external_exports.number().min(0).max(10080).optional(),
+      range: external_exports.enum(["5h", "24h", "7d", "30d", "all"]).optional()
+    }),
+    _meta: {
+      ui: {
+        visibility: ["app"]
+      }
+    }
+  },
+  async (args) => {
+    store.switchAccount(args.profileId, args.backdateMinutes || 0);
+    const data = store.getDashboardData(args?.range || "24h");
+    return {
+      content: [{ type: "text", text: "switched" }],
+      structuredContent: data
+    };
+  }
+);
+j(
+  server,
+  "app_create_account",
+  {
+    title: "Create Account Profile",
+    description: "Internal app tool to create a new account profile and switch to it.",
+    inputSchema: external_exports.object({
+      name: external_exports.string(),
+      limit5h: external_exports.number().positive().optional(),
+      limit7d: external_exports.number().positive().optional(),
+      quotaScope: external_exports.enum(["gemini", "all"]).optional(),
+      cacheWeight: external_exports.number().min(0).max(1).optional(),
+      windowMode: external_exports.enum(["rolling", "fixed"]).optional(),
+      reset5hAtSec: external_exports.number().nullable().optional(),
+      reset7dAtSec: external_exports.number().nullable().optional(),
+      backdateMinutes: external_exports.number().min(0).max(10080).optional(),
+      range: external_exports.enum(["5h", "24h", "7d", "30d", "all"]).optional()
+    }),
+    _meta: {
+      ui: {
+        visibility: ["app"]
+      }
+    }
+  },
+  async (args) => {
+    const { range, ...input2 } = args;
+    store.createAccount(input2);
+    const data = store.getDashboardData(range || "24h");
+    return {
+      content: [{ type: "text", text: "created" }],
+      structuredContent: data
+    };
+  }
+);
+j(
+  server,
+  "app_manage_account",
+  {
+    title: "Manage Account Profile",
+    description: "Internal app tool to rename, delete, or reset baseline for an account profile.",
+    inputSchema: external_exports.object({
+      action: external_exports.enum(["rename", "delete", "reset"]),
+      profileId: external_exports.string(),
+      name: external_exports.string().optional(),
+      range: external_exports.enum(["5h", "24h", "7d", "30d", "all"]).optional()
+    }),
+    _meta: {
+      ui: {
+        visibility: ["app"]
+      }
+    }
+  },
+  async (args) => {
+    if (args.action === "rename" && args.name) {
+      store.renameAccount(args.profileId, args.name);
+    } else if (args.action === "delete") {
+      store.deleteAccount(args.profileId);
+    } else if (args.action === "reset") {
+      store.resetAccountBaseline(args.profileId);
+    }
+    const data = store.getDashboardData(args?.range || "24h");
+    return {
+      content: [{ type: "text", text: "updated" }],
       structuredContent: data
     };
   }

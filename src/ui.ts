@@ -36,7 +36,23 @@ interface ModelRow {
   sharePct: number;
 }
 
+interface AccountProfile {
+  id: string;
+  name: string;
+  limit5h: number;
+  limit7d: number;
+  quotaScope: 'gemini' | 'all';
+  cacheWeight: number;
+  windowMode: 'rolling' | 'fixed';
+  reset5hAtSec: number | null;
+  reset7dAtSec: number | null;
+}
+
 interface DashboardSettings {
+  activeProfileId: string;
+  activeProfile: AccountProfile;
+  profiles: AccountProfile[];
+  analysisScope: 'account' | 'all';
   limit5h: number;
   limit7d: number;
   quotaScope: 'gemini' | 'all';
@@ -79,6 +95,9 @@ let isFetching = false;
 
 const el = {
   lastUpdated: document.getElementById('lastUpdated')!,
+  accountPillBtn: document.getElementById('accountPillBtn') as HTMLButtonElement,
+  activeAccountName: document.getElementById('activeAccountName')!,
+  accountMenu: document.getElementById('accountMenu')!,
   autoRefreshToggle: document.getElementById('autoRefreshToggle') as HTMLInputElement,
   refreshBtn: document.getElementById('refreshBtn') as HTMLButtonElement,
   quotaTitle: document.getElementById('quotaTitle')!,
@@ -95,6 +114,7 @@ const el = {
   modelCountBadge: document.getElementById('modelCountBadge')!,
   modelList: document.getElementById('modelList')!,
   settingsModal: document.getElementById('settingsModal')!,
+  settingsModalTitle: document.getElementById('settingsModalTitle')!,
   openSettingsBtn: document.getElementById('openSettingsBtn')!,
   closeSettingsBtn: document.getElementById('closeSettingsBtn')!,
   saveSettingsBtn: document.getElementById('saveSettingsBtn')!,
@@ -110,6 +130,22 @@ const el = {
   selectScope: document.getElementById('selectScope') as HTMLSelectElement,
   selectCacheWeight: document.getElementById('selectCacheWeight') as HTMLSelectElement,
   selectRefreshSec: document.getElementById('selectRefreshSec') as HTMLSelectElement,
+  createAccountModal: document.getElementById('createAccountModal')!,
+  closeCreateAccountBtn: document.getElementById('closeCreateAccountBtn')!,
+  cancelCreateAccountBtn: document.getElementById('cancelCreateAccountBtn')!,
+  confirmCreateAccountBtn: document.getElementById('confirmCreateAccountBtn')!,
+  inputNewAccName: document.getElementById('inputNewAccName') as HTMLInputElement,
+  inputNewAcc5h: document.getElementById('inputNewAcc5h') as HTMLInputElement,
+  inputNewAcc7d: document.getElementById('inputNewAcc7d') as HTMLInputElement,
+  selectNewAccMode: document.getElementById('selectNewAccMode') as HTMLSelectElement,
+  inputBackdateMin: document.getElementById('inputBackdateMin') as HTMLInputElement,
+  manageAccountModal: document.getElementById('manageAccountModal')!,
+  closeManageAccountBtn: document.getElementById('closeManageAccountBtn')!,
+  cancelManageAccountBtn: document.getElementById('cancelManageAccountBtn')!,
+  saveManageAccountBtn: document.getElementById('saveManageAccountBtn')!,
+  deleteAccBtn: document.getElementById('deleteAccBtn') as HTMLButtonElement,
+  resetAccBaselineBtn: document.getElementById('resetAccBaselineBtn')!,
+  inputEditAccName: document.getElementById('inputEditAccName') as HTMLInputElement,
 };
 
 function fmtTokens(n: number): string {
@@ -233,15 +269,47 @@ function renderQuotaCard(container: HTMLElement, title: string, subtitle: string
   `;
 }
 
+function renderAccountMenu(data: DashboardData) {
+  const active = data.settings.activeProfile;
+  el.activeAccountName.textContent = active?.name || '預設帳號';
+
+  const itemsHtml = (data.settings.profiles || [])
+    .map((p) => {
+      const isAct = p.id === data.settings.activeProfileId;
+      return `
+        <button class="account-menu-item ${isAct ? 'active' : ''}" data-profile-id="${escapeHtml(p.id)}" type="button">
+          <span>${escapeHtml(p.name)}</span>
+          <span>${isAct ? '✓' : ''}</span>
+        </button>
+      `;
+    })
+    .join('');
+
+  el.accountMenu.innerHTML = `
+    ${itemsHtml}
+    <div class="account-menu-divider"></div>
+    <button class="account-menu-item" data-action="create" type="button">
+      <span>+ 新增並切換帳號...</span>
+    </button>
+    <button class="account-menu-item" data-action="manage" type="button">
+      <span>✎ 管理 / 重置目前帳號...</span>
+    </button>
+  `;
+}
+
 function renderDashboard(data: DashboardData) {
   currentData = data;
   currentRange = data.range;
 
   el.lastUpdated.textContent = `最後更新: ${fmtTimeOnly(new Date(data.updatedAt))}`;
   el.autoRefreshToggle.checked = data.settings.autoRefresh;
+  renderAccountMenu(data);
 
+  const accLabel = data.settings.activeProfile?.name || '預設帳號';
   el.quotaTitle.textContent =
-    data.settings.quotaScope === 'all' ? '全模型帳戶額度剩餘估算' : 'Gemini 帳戶額度剩餘估算';
+    data.settings.quotaScope === 'all'
+      ? `全模型額度剩餘估算 · ${accLabel}`
+      : `Gemini 帳戶額度剩餘估算 · ${accLabel}`;
 
   const isFixed5h = data.quota.rolling5h.mode === 'fixed';
   const isFixed7d = data.quota.rolling7d.mode === 'fixed';
@@ -261,8 +329,11 @@ function renderDashboard(data: DashboardData) {
     true
   );
 
-  document.querySelectorAll<HTMLButtonElement>('.range-pill').forEach((btn) => {
+  document.querySelectorAll<HTMLButtonElement>('.time-pill').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.range === data.range);
+  });
+  document.querySelectorAll<HTMLButtonElement>('.scope-pill').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.scope === (data.settings.analysisScope || 'account'));
   });
 
   const s = data.summary;
@@ -358,6 +429,7 @@ function syncWindowModeFields() {
 function openSettingsModal() {
   if (!currentData) return;
   const st = currentData.settings;
+  el.settingsModalTitle.textContent = `額度估算設定（${st.activeProfile?.name || '預設'}）`;
   el.inputLimit5h.value = String(Math.round(st.limit5h / 1_000_000));
   el.inputLimit7d.value = String(Math.round(st.limit7d / 1_000_000));
   el.selectWindowMode.value = st.windowMode || 'rolling';
@@ -398,12 +470,131 @@ async function saveSettings(partial: Partial<DashboardSettings>) {
   }
 }
 
+async function callAccountTool(name: string, args: Record<string, unknown>) {
+  try {
+    const res = await app.callServerTool({
+      name,
+      arguments: { ...args, range: currentRange },
+    });
+    if (res?.structuredContent) {
+      renderDashboard(res.structuredContent as unknown as DashboardData);
+    }
+  } catch (err) {
+    el.lastUpdated.textContent = `帳號操作失敗: ${err instanceof Error ? err.message : String(err)}`;
+  }
+}
+
 // Wire DOM events
-document.querySelectorAll<HTMLButtonElement>('.range-pill').forEach((btn) => {
+document.querySelectorAll<HTMLButtonElement>('.time-pill').forEach((btn) => {
   btn.addEventListener('click', () => {
     const r = btn.dataset.range || '24h';
     currentRange = r;
     void fetchUsage(r);
+  });
+});
+
+document.querySelectorAll<HTMLButtonElement>('.scope-pill').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const sc = btn.dataset.scope === 'all' ? 'all' : 'account';
+    void saveSettings({ analysisScope: sc });
+  });
+});
+
+el.accountPillBtn.addEventListener('click', (e) => {
+  e.stopPropagation();
+  el.accountMenu.classList.toggle('open');
+});
+
+document.addEventListener('click', (e) => {
+  if (!el.accountMenu.contains(e.target as Node) && e.target !== el.accountPillBtn) {
+    el.accountMenu.classList.remove('open');
+  }
+});
+
+el.accountMenu.addEventListener('click', (e) => {
+  const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('.account-menu-item');
+  if (!btn) return;
+  el.accountMenu.classList.remove('open');
+  const pid = btn.dataset.profileId;
+  const action = btn.dataset.action;
+  if (pid) {
+    if (pid !== currentData?.settings.activeProfileId) {
+      void callAccountTool('app_switch_account', { profileId: pid });
+    }
+    return;
+  }
+  if (action === 'create') {
+    const count = (currentData?.settings.profiles.length || 1) + 1;
+    el.inputNewAccName.value = `帳號 ${count}`;
+    el.inputNewAcc5h.value = String(Math.round((currentData?.settings.limit5h || 85_000_000) / 1_000_000));
+    el.inputNewAcc7d.value = String(Math.round((currentData?.settings.limit7d || 415_000_000) / 1_000_000));
+    el.selectNewAccMode.value = currentData?.settings.windowMode || 'fixed';
+    el.inputBackdateMin.value = '0';
+    el.createAccountModal.classList.add('open');
+  } else if (action === 'manage' && currentData) {
+    el.inputEditAccName.value = currentData.settings.activeProfile.name;
+    el.deleteAccBtn.disabled = currentData.settings.profiles.length <= 1;
+    el.manageAccountModal.classList.add('open');
+  }
+});
+
+const closeCreateModal = () => el.createAccountModal.classList.remove('open');
+el.closeCreateAccountBtn.addEventListener('click', closeCreateModal);
+el.cancelCreateAccountBtn.addEventListener('click', closeCreateModal);
+el.createAccountModal.addEventListener('click', (e) => {
+  if (e.target === el.createAccountModal) closeCreateModal();
+});
+el.confirmCreateAccountBtn.addEventListener('click', async () => {
+  const name = el.inputNewAccName.value.trim() || `帳號 ${(currentData?.settings.profiles.length || 1) + 1}`;
+  const lim5 = Math.max(1, Number(el.inputNewAcc5h.value) || 20) * 1_000_000;
+  const lim7 = Math.max(1, Number(el.inputNewAcc7d.value) || 100) * 1_000_000;
+  const mode = el.selectNewAccMode.value === 'fixed' ? 'fixed' : 'rolling';
+  const backMin = Math.max(0, Number(el.inputBackdateMin.value) || 0);
+  const nowSec = Math.floor(Date.now() / 1000);
+  const startSec = nowSec - backMin * 60;
+  closeCreateModal();
+  await callAccountTool('app_create_account', {
+    name,
+    limit5h: lim5,
+    limit7d: lim7,
+    windowMode: mode,
+    reset5hAtSec: mode === 'fixed' ? startSec + 5 * 3600 : null,
+    reset7dAtSec: mode === 'fixed' ? startSec + 7 * 86400 : null,
+    backdateMinutes: backMin,
+  });
+});
+
+const closeManageModal = () => el.manageAccountModal.classList.remove('open');
+el.closeManageAccountBtn.addEventListener('click', closeManageModal);
+el.cancelManageAccountBtn.addEventListener('click', closeManageModal);
+el.manageAccountModal.addEventListener('click', (e) => {
+  if (e.target === el.manageAccountModal) closeManageModal();
+});
+el.saveManageAccountBtn.addEventListener('click', async () => {
+  if (!currentData) return;
+  const name = el.inputEditAccName.value.trim();
+  if (!name) return;
+  closeManageModal();
+  await callAccountTool('app_manage_account', {
+    action: 'rename',
+    profileId: currentData.settings.activeProfileId,
+    name,
+  });
+});
+el.resetAccBaselineBtn.addEventListener('click', async () => {
+  if (!currentData) return;
+  closeManageModal();
+  await callAccountTool('app_manage_account', {
+    action: 'reset',
+    profileId: currentData.settings.activeProfileId,
+  });
+});
+el.deleteAccBtn.addEventListener('click', async () => {
+  if (!currentData || currentData.settings.profiles.length <= 1) return;
+  closeManageModal();
+  await callAccountTool('app_manage_account', {
+    action: 'delete',
+    profileId: currentData.settings.activeProfileId,
   });
 });
 
