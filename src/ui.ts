@@ -521,9 +521,35 @@ document.querySelectorAll<HTMLButtonElement>('.scope-pill').forEach((btn) => {
   });
 });
 
+function positionAccountMenu() {
+  const rect = el.accountPillBtn.getBoundingClientRect();
+  const menuWidth = Math.min(240, window.innerWidth - 24);
+  const fitsOnLeft = rect.left + menuWidth <= window.innerWidth - 12;
+  const fitsOnRight = rect.right - menuWidth >= 12;
+
+  if (!fitsOnLeft && fitsOnRight) {
+    el.accountMenu.style.left = 'auto';
+    el.accountMenu.style.right = '0';
+  } else {
+    el.accountMenu.style.right = 'auto';
+    const overflowRight = rect.left + menuWidth - (window.innerWidth - 12);
+    el.accountMenu.style.left = overflowRight > 0 ? `${Math.max(-rect.left + 12, -overflowRight)}px` : '0';
+  }
+}
+
 el.accountPillBtn.addEventListener('click', (e) => {
   e.stopPropagation();
+  const willOpen = !el.accountMenu.classList.contains('open');
+  if (willOpen) {
+    positionAccountMenu();
+  }
   el.accountMenu.classList.toggle('open');
+});
+
+window.addEventListener('resize', () => {
+  if (el.accountMenu.classList.contains('open')) {
+    positionAccountMenu();
+  }
 });
 
 document.addEventListener('click', (e) => {

@@ -84,6 +84,7 @@ body {
   display: flex;
   align-items: center;
   gap: 12px;
+  flex-wrap: wrap;
 }
 
 .toggle-label {
@@ -268,7 +269,8 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 4px 10px;
   font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
@@ -472,6 +474,8 @@ body {
 .modal {
   width: 100%;
   max-width: 440px;
+  max-height: 90vh;
+  overflow-y: auto;
   background: var(--bg-panel);
   border: 1px solid var(--border-strong);
   border-radius: 12px;
@@ -571,14 +575,16 @@ body {
 
 .account-menu {
   position: absolute;
-  right: 0;
+  left: 0;
+  right: auto;
   top: calc(100% + 6px);
-  min-width: 220px;
+  min-width: 225px;
+  max-width: calc(100vw - 24px);
   background: var(--bg-panel);
   border: 1px solid var(--border-strong);
   border-radius: 10px;
   padding: 6px;
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
   display: none;
   flex-direction: column;
   gap: 2px;
@@ -675,6 +681,22 @@ body {
   }
   .kpi-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 640px) {
+  .header-actions {
+    width: 100%;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .account-menu-item {
+    padding: 10px 12px;
+    font-size: 13px;
+  }
+  .range-pills {
+    max-width: 100%;
+    overflow-x: auto;
   }
 }
 
