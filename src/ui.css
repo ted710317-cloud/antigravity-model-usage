@@ -628,6 +628,22 @@ body {
   margin: 4px 2px;
 }
 
+.account-menu-meta {
+  font-size: 11px;
+  color: var(--text-muted);
+  padding: 4px 10px 6px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.account-item-sub {
+  font-size: 11px;
+  color: var(--text-muted);
+  font-weight: 400;
+  display: block;
+}
+
 .section-controls {
   display: flex;
   align-items: center;

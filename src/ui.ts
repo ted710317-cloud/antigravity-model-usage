@@ -41,6 +41,7 @@ interface ModelRow {
 interface AccountProfile {
   id: string;
   name: string;
+  email: string | null;
   limit5h: number;
   limit7d: number;
   quotaScope: 'gemini' | 'all';
@@ -55,6 +56,7 @@ interface DashboardSettings {
   activeProfile: AccountProfile;
   profiles: AccountProfile[];
   analysisScope: 'account' | 'all';
+  autoSwitchByLogin: boolean;
   limit5h: number;
   limit7d: number;
   quotaScope: 'gemini' | 'all';
@@ -69,6 +71,7 @@ interface DashboardSettings {
 interface DashboardData {
   updatedAt: string;
   range: string;
+  detectedLoginUsername?: string | null;
   settings: DashboardSettings;
   quota: {
     rolling5h: QuotaWindow;
@@ -138,6 +141,7 @@ const el = {
   cancelCreateAccountBtn: document.getElementById('cancelCreateAccountBtn')!,
   confirmCreateAccountBtn: document.getElementById('confirmCreateAccountBtn')!,
   inputNewAccName: document.getElementById('inputNewAccName') as HTMLInputElement,
+  inputNewAccEmail: document.getElementById('inputNewAccEmail') as HTMLInputElement,
   inputNewAcc5h: document.getElementById('inputNewAcc5h') as HTMLInputElement,
   inputNewAcc7d: document.getElementById('inputNewAcc7d') as HTMLInputElement,
   selectNewAccMode: document.getElementById('selectNewAccMode') as HTMLSelectElement,
@@ -149,6 +153,9 @@ const el = {
   deleteAccBtn: document.getElementById('deleteAccBtn') as HTMLButtonElement,
   resetAccBaselineBtn: document.getElementById('resetAccBaselineBtn')!,
   inputEditAccName: document.getElementById('inputEditAccName') as HTMLInputElement,
+  inputEditAccEmail: document.getElementById('inputEditAccEmail') as HTMLInputElement,
+  fillDetectedEmailBtn: document.getElementById('fillDetectedEmailBtn') as HTMLButtonElement,
+  detectedEmailHint: document.getElementById('detectedEmailHint')!,
   calibrateModal: document.getElementById('calibrateModal')!,
   calibrateModalTitle: document.getElementById('calibrateModalTitle')!,
   calibrateStatsBox: document.getElementById('calibrateStatsBox')!,
@@ -294,23 +301,35 @@ function renderAccountMenu(data: DashboardData) {
   const itemsHtml = (data.settings.profiles || [])
     .map((p) => {
       const isAct = p.id === data.settings.activeProfileId;
+      const emailTag = p.email ? `<span class="account-item-sub">${escapeHtml(p.email)}</span>` : '';
       return `
         <button class="account-menu-item ${isAct ? 'active' : ''}" data-profile-id="${escapeHtml(p.id)}" type="button">
-          <span>${escapeHtml(p.name)}</span>
+          <span><span>${escapeHtml(p.name)}</span>${emailTag}</span>
           <span>${isAct ? '✓' : ''}</span>
         </button>
       `;
     })
     .join('');
 
+  const autoOn = data.settings.autoSwitchByLogin !== false;
+  const loginNote = data.detectedLoginUsername
+    ? `<div class="account-menu-meta">目前登入：${escapeHtml(data.detectedLoginUsername)}</div>`
+    : '';
+
   el.accountMenu.innerHTML = `
     ${itemsHtml}
+    <div class="account-menu-divider"></div>
+    <button class="account-menu-item" data-action="toggle-auto-switch" type="button">
+      <span>自動依登入帳號切換</span>
+      <span>${autoOn ? '✓ 開啟' : '關閉'}</span>
+    </button>
+    ${loginNote}
     <div class="account-menu-divider"></div>
     <button class="account-menu-item" data-action="create" type="button">
       <span>+ 新增並切換帳號...</span>
     </button>
     <button class="account-menu-item" data-action="manage" type="button">
-      <span>✎ 管理 / 重置目前帳號...</span>
+      <span>✎ 管理 / 綁定目前帳號...</span>
     </button>
   `;
 }
@@ -570,16 +589,25 @@ el.accountMenu.addEventListener('click', (e) => {
     }
     return;
   }
+  if (action === 'toggle-auto-switch' && currentData) {
+    void saveSettings({ autoSwitchByLogin: !(currentData.settings.autoSwitchByLogin !== false) });
+    return;
+  }
   if (action === 'create') {
     const count = (currentData?.settings.profiles.length || 1) + 1;
     el.inputNewAccName.value = `帳號 ${count}`;
-    el.inputNewAcc5h.value = String(Math.round((currentData?.settings.limit5h || 85_000_000) / 1_000_000));
-    el.inputNewAcc7d.value = String(Math.round((currentData?.settings.limit7d || 415_000_000) / 1_000_000));
+    el.inputNewAccEmail.value = '';
+    el.inputNewAcc5h.value = String(Math.round((currentData?.settings.limit5h || 24_000_000) / 1_000_000));
+    el.inputNewAcc7d.value = String(Math.round((currentData?.settings.limit7d || 100_000_000) / 1_000_000));
     el.selectNewAccMode.value = currentData?.settings.windowMode || 'fixed';
     el.inputBackdateMin.value = '0';
     el.createAccountModal.classList.add('open');
   } else if (action === 'manage' && currentData) {
     el.inputEditAccName.value = currentData.settings.activeProfile.name;
+    el.inputEditAccEmail.value = currentData.settings.activeProfile.email || '';
+    const det = currentData.detectedLoginUsername;
+    el.fillDetectedEmailBtn.disabled = !det;
+    el.detectedEmailHint.textContent = det ? `目前系統偵測 Antigravity 登入帳號：${det}` : '尚未偵測到系統登入帳號';
     el.deleteAccBtn.disabled = currentData.settings.profiles.length <= 1;
     el.manageAccountModal.classList.add('open');
   }
@@ -593,7 +621,8 @@ el.createAccountModal.addEventListener('click', (e) => {
 });
 el.confirmCreateAccountBtn.addEventListener('click', async () => {
   const name = el.inputNewAccName.value.trim() || `帳號 ${(currentData?.settings.profiles.length || 1) + 1}`;
-  const lim5 = Math.max(1, Number(el.inputNewAcc5h.value) || 20) * 1_000_000;
+  const email = el.inputNewAccEmail.value.trim().toLowerCase() || null;
+  const lim5 = Math.max(1, Number(el.inputNewAcc5h.value) || 24) * 1_000_000;
   const lim7 = Math.max(1, Number(el.inputNewAcc7d.value) || 100) * 1_000_000;
   const mode = el.selectNewAccMode.value === 'fixed' ? 'fixed' : 'rolling';
   const backMin = Math.max(0, Number(el.inputBackdateMin.value) || 0);
@@ -602,6 +631,7 @@ el.confirmCreateAccountBtn.addEventListener('click', async () => {
   closeCreateModal();
   await callAccountTool('app_create_account', {
     name,
+    email,
     limit5h: lim5,
     limit7d: lim7,
     windowMode: mode,
@@ -617,15 +647,22 @@ el.cancelManageAccountBtn.addEventListener('click', closeManageModal);
 el.manageAccountModal.addEventListener('click', (e) => {
   if (e.target === el.manageAccountModal) closeManageModal();
 });
+el.fillDetectedEmailBtn.addEventListener('click', () => {
+  if (currentData?.detectedLoginUsername) {
+    el.inputEditAccEmail.value = currentData.detectedLoginUsername;
+  }
+});
 el.saveManageAccountBtn.addEventListener('click', async () => {
   if (!currentData) return;
   const name = el.inputEditAccName.value.trim();
   if (!name) return;
+  const email = el.inputEditAccEmail.value.trim().toLowerCase() || null;
   closeManageModal();
   await callAccountTool('app_manage_account', {
     action: 'rename',
     profileId: currentData.settings.activeProfileId,
     name,
+    email,
   });
 });
 el.resetAccBaselineBtn.addEventListener('click', async () => {

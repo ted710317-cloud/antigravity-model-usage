@@ -176,6 +176,7 @@ registerAppTool(
       reset5hAtSec: z.number().nullable().optional(),
       reset7dAtSec: z.number().nullable().optional(),
       analysisScope: z.enum(['account', 'all']).optional(),
+      autoSwitchByLogin: z.boolean().optional(),
       autoRefresh: z.boolean().optional(),
       autoRefreshSec: z.number().min(5).max(300).optional(),
       range: z.enum(['5h', '24h', '7d', '30d', 'all']).optional(),
@@ -232,6 +233,7 @@ registerAppTool(
     description: 'Internal app tool to create a new account profile and switch to it.',
     inputSchema: z.object({
       name: z.string(),
+      email: z.string().nullable().optional(),
       limit5h: z.number().positive().optional(),
       limit7d: z.number().positive().optional(),
       quotaScope: z.enum(['gemini', 'all']).optional(),
@@ -269,6 +271,7 @@ registerAppTool(
       action: z.enum(['rename', 'delete', 'reset']),
       profileId: z.string(),
       name: z.string().optional(),
+      email: z.string().nullable().optional(),
       range: z.enum(['5h', '24h', '7d', '30d', 'all']).optional(),
     }),
     _meta: {
@@ -279,7 +282,7 @@ registerAppTool(
   },
   async (args) => {
     if (args.action === 'rename' && args.name) {
-      store.renameAccount(args.profileId, args.name);
+      store.renameAccount(args.profileId, args.name, args.email);
     } else if (args.action === 'delete') {
       store.deleteAccount(args.profileId);
     } else if (args.action === 'reset') {

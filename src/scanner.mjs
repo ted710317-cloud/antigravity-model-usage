@@ -24,6 +24,7 @@ const DEFAULT_MODEL_ENUM_MAP = {
 export const DEFAULT_PROFILE = {
   id: 'default',
   name: '帳號 1 (預設)',
+  email: null,
   limit5h: 20_000_000,
   limit7d: 100_000_000,
   quotaScope: 'gemini', // 'gemini' | 'all'
@@ -42,6 +43,8 @@ export const DEFAULT_SETTINGS = {
   profiles: [{ ...DEFAULT_PROFILE }],
   sessions: [{ profileId: 'default', startTs: 0, endTs: null }],
   analysisScope: 'account', // 'account' | 'all'
+  autoSwitchByLogin: true,
+  lastDetectedUsername: null,
   autoRefresh: true,
   autoRefreshSec: 15,
 };
@@ -303,6 +306,7 @@ export class UsageStore {
     const p = { ...fallback, ...(raw || {}) };
     p.id = typeof p.id === 'string' && p.id.trim() ? p.id.trim() : fallback.id;
     p.name = typeof p.name === 'string' && p.name.trim() ? p.name.trim() : fallback.name;
+    p.email = typeof p.email === 'string' && p.email.trim() ? p.email.trim().toLowerCase() : null;
     if (typeof p.limit5h !== 'number' || !Number.isFinite(p.limit5h) || p.limit5h <= 0) {
       p.limit5h = fallback.limit5h;
     }
@@ -370,6 +374,12 @@ export class UsageStore {
     }
 
     const analysisScope = parsed.analysisScope === 'all' ? 'all' : 'account';
+    const autoSwitchByLogin =
+      parsed.autoSwitchByLogin !== undefined ? Boolean(parsed.autoSwitchByLogin) : DEFAULT_SETTINGS.autoSwitchByLogin;
+    const lastDetectedUsername =
+      typeof parsed.lastDetectedUsername === 'string' && parsed.lastDetectedUsername.trim()
+        ? parsed.lastDetectedUsername.trim().toLowerCase()
+        : null;
     const autoRefresh = parsed.autoRefresh !== undefined ? Boolean(parsed.autoRefresh) : DEFAULT_SETTINGS.autoRefresh;
     const autoRefreshSec =
       typeof parsed.autoRefreshSec === 'number' && parsed.autoRefreshSec >= 5 && parsed.autoRefreshSec <= 300
@@ -383,6 +393,8 @@ export class UsageStore {
       profiles,
       sessions,
       analysisScope,
+      autoSwitchByLogin,
+      lastDetectedUsername,
       autoRefresh,
       autoRefreshSec,
       // Expose active profile quota settings at top level for compatibility
@@ -402,6 +414,8 @@ export class UsageStore {
       profiles: state.profiles,
       sessions: state.sessions,
       analysisScope: state.analysisScope,
+      autoSwitchByLogin: state.autoSwitchByLogin,
+      lastDetectedUsername: state.lastDetectedUsername ?? null,
       autoRefresh: state.autoRefresh,
       autoRefreshSec: state.autoRefreshSec,
     };
@@ -431,6 +445,10 @@ export class UsageStore {
       profiles: updatedProfiles,
       sessions: current.sessions,
       analysisScope: partial?.analysisScope === 'all' ? 'all' : partial?.analysisScope === 'account' ? 'account' : current.analysisScope,
+      autoSwitchByLogin:
+        partial?.autoSwitchByLogin !== undefined ? Boolean(partial.autoSwitchByLogin) : current.autoSwitchByLogin,
+      lastDetectedUsername:
+        partial?.lastDetectedUsername !== undefined ? partial.lastDetectedUsername : current.lastDetectedUsername,
       autoRefresh: partial?.autoRefresh !== undefined ? Boolean(partial.autoRefresh) : current.autoRefresh,
       autoRefreshSec:
         typeof partial?.autoRefreshSec === 'number' && partial.autoRefreshSec >= 5 && partial.autoRefreshSec <= 300
@@ -480,6 +498,7 @@ export class UsageStore {
       {
         id,
         name,
+        email: typeof input?.email === 'string' && input.email.trim() ? input.email.trim().toLowerCase() : null,
         limit5h: input?.limit5h ?? current.activeProfile.limit5h,
         limit7d: input?.limit7d ?? current.activeProfile.limit7d,
         quotaScope: input?.quotaScope ?? current.activeProfile.quotaScope,
@@ -503,12 +522,102 @@ export class UsageStore {
     return this.writeSettingsStore(nextState);
   }
 
-  renameAccount(profileId, name) {
+  renameAccount(profileId, name, email) {
     const current = this.loadSettings();
     const clean = typeof name === 'string' ? name.trim() : '';
     if (!clean) throw new Error('帳號名稱不可為空');
-    const profiles = current.profiles.map((p) => (p.id === profileId ? { ...p, name: clean } : p));
+    const cleanEmail = email === undefined ? undefined : (typeof email === 'string' && email.trim() ? email.trim().toLowerCase() : null);
+    const profiles = current.profiles.map((p) =>
+      p.id === profileId
+        ? { ...p, name: clean, ...(cleanEmail !== undefined ? { email: cleanEmail } : {}) }
+        : p
+    );
     return this.writeSettingsStore({ ...current, profiles });
+  }
+
+  getAppStoragePath() {
+    if (process.env.ANTIGRAVITY_APP_STORAGE_PATH) {
+      return process.env.ANTIGRAVITY_APP_STORAGE_PATH;
+    }
+    if (process.platform === 'win32') {
+      return path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'Antigravity', 'app_storage.json');
+    }
+    if (process.platform === 'darwin') {
+      return path.join(os.homedir(), 'Library', 'Application Support', 'Antigravity', 'app_storage.json');
+    }
+    return path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'), 'Antigravity', 'app_storage.json');
+  }
+
+  detectLoginUsername() {
+    try {
+      const storagePath = this.getAppStoragePath();
+      if (!fs.existsSync(storagePath)) return null;
+      const raw = JSON.parse(fs.readFileSync(storagePath, 'utf8'));
+      const val = raw && typeof raw['agy.onboarding.lastLoginUsername'] === 'string'
+        ? raw['agy.onboarding.lastLoginUsername'].trim().toLowerCase()
+        : '';
+      return val || null;
+    } catch {
+      return null;
+    }
+  }
+
+  syncDetectedLoginAccount(nowSec) {
+    const detected = this.detectLoginUsername();
+    let settings = this.loadSettings();
+    if (!detected) {
+      return { settings, detectedUsername: null };
+    }
+    if (!settings.autoSwitchByLogin || detected === settings.lastDetectedUsername) {
+      return { settings, detectedUsername: detected };
+    }
+
+    const matched = settings.profiles.find(
+      (p) => (p.email && p.email.toLowerCase() === detected) || p.name.trim().toLowerCase() === detected
+    );
+
+    if (matched) {
+      if (matched.id === settings.activeProfileId) {
+        settings = this.writeSettingsStore({ ...settings, lastDetectedUsername: detected });
+      } else {
+        const next = this.applyAccountSwitch(
+          { ...settings, lastDetectedUsername: detected },
+          matched.id,
+          nowSec
+        );
+        settings = this.writeSettingsStore(next);
+      }
+      return { settings, detectedUsername: detected };
+    }
+
+    // First time seeing this login email: auto-create profile and switch to it
+    const id = `acc_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const newProfile = this.sanitizeProfile(
+      {
+        id,
+        name: detected,
+        email: detected,
+        limit5h: 24_000_000,
+        limit7d: 100_000_000,
+        quotaScope: 'gemini',
+        cacheWeight: 0.1,
+        windowMode: 'fixed',
+        reset5hAtSec: nowSec + 5 * 3600,
+        reset7dAtSec: nowSec + 7 * 86400,
+      },
+      DEFAULT_PROFILE
+    );
+    const next = this.applyAccountSwitch(
+      {
+        ...settings,
+        profiles: [...settings.profiles, newProfile],
+        lastDetectedUsername: detected,
+      },
+      newProfile.id,
+      nowSec
+    );
+    settings = this.writeSettingsStore(next);
+    return { settings, detectedUsername: detected };
   }
 
   deleteAccount(profileId) {
@@ -883,8 +992,8 @@ export class UsageStore {
 
   getDashboardData(range = '24h') {
     const syncInfo = this.syncCache();
-    const settings = this.loadSettings();
     const nowSec = Math.floor(Date.now() / 1000);
+    const { settings, detectedUsername } = this.syncDetectedLoginAccount(nowSec);
     const accountFilter = this.buildIntervalWhere(settings.sessions, settings.activeProfileId);
 
     const w5h = this.resolveCycleWindow(nowSec, 5 * 3600, settings.reset5hAtSec, settings.windowMode);
@@ -997,6 +1106,7 @@ export class UsageStore {
     return {
       updatedAt: new Date().toISOString(),
       range: validRange,
+      detectedLoginUsername: detectedUsername,
       settings,
       syncInfo,
       quota: {

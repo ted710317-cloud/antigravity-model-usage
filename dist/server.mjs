@@ -36697,6 +36697,7 @@ var DEFAULT_MODEL_ENUM_MAP = {
 var DEFAULT_PROFILE = {
   id: "default",
   name: "\u5E33\u865F 1 (\u9810\u8A2D)",
+  email: null,
   limit5h: 2e7,
   limit7d: 1e8,
   quotaScope: "gemini",
@@ -36718,6 +36719,8 @@ var DEFAULT_SETTINGS = {
   sessions: [{ profileId: "default", startTs: 0, endTs: null }],
   analysisScope: "account",
   // 'account' | 'all'
+  autoSwitchByLogin: true,
+  lastDetectedUsername: null,
   autoRefresh: true,
   autoRefreshSec: 15
 };
@@ -36959,6 +36962,7 @@ var UsageStore = class {
     const p = { ...fallback, ...raw || {} };
     p.id = typeof p.id === "string" && p.id.trim() ? p.id.trim() : fallback.id;
     p.name = typeof p.name === "string" && p.name.trim() ? p.name.trim() : fallback.name;
+    p.email = typeof p.email === "string" && p.email.trim() ? p.email.trim().toLowerCase() : null;
     if (typeof p.limit5h !== "number" || !Number.isFinite(p.limit5h) || p.limit5h <= 0) {
       p.limit5h = fallback.limit5h;
     }
@@ -37014,6 +37018,8 @@ var UsageStore = class {
       sessions = [{ profileId: activeProfileId, startTs: 0, endTs: null }];
     }
     const analysisScope = parsed.analysisScope === "all" ? "all" : "account";
+    const autoSwitchByLogin = parsed.autoSwitchByLogin !== void 0 ? Boolean(parsed.autoSwitchByLogin) : DEFAULT_SETTINGS.autoSwitchByLogin;
+    const lastDetectedUsername = typeof parsed.lastDetectedUsername === "string" && parsed.lastDetectedUsername.trim() ? parsed.lastDetectedUsername.trim().toLowerCase() : null;
     const autoRefresh = parsed.autoRefresh !== void 0 ? Boolean(parsed.autoRefresh) : DEFAULT_SETTINGS.autoRefresh;
     const autoRefreshSec = typeof parsed.autoRefreshSec === "number" && parsed.autoRefreshSec >= 5 && parsed.autoRefreshSec <= 300 ? parsed.autoRefreshSec : DEFAULT_SETTINGS.autoRefreshSec;
     const activeProfile = profiles.find((p) => p.id === activeProfileId) || profiles[0];
@@ -37023,6 +37029,8 @@ var UsageStore = class {
       profiles,
       sessions,
       analysisScope,
+      autoSwitchByLogin,
+      lastDetectedUsername,
       autoRefresh,
       autoRefreshSec,
       // Expose active profile quota settings at top level for compatibility
@@ -37041,6 +37049,8 @@ var UsageStore = class {
       profiles: state.profiles,
       sessions: state.sessions,
       analysisScope: state.analysisScope,
+      autoSwitchByLogin: state.autoSwitchByLogin,
+      lastDetectedUsername: state.lastDetectedUsername ?? null,
       autoRefresh: state.autoRefresh,
       autoRefreshSec: state.autoRefreshSec
     };
@@ -37067,6 +37077,8 @@ var UsageStore = class {
       profiles: updatedProfiles,
       sessions: current.sessions,
       analysisScope: partial2?.analysisScope === "all" ? "all" : partial2?.analysisScope === "account" ? "account" : current.analysisScope,
+      autoSwitchByLogin: partial2?.autoSwitchByLogin !== void 0 ? Boolean(partial2.autoSwitchByLogin) : current.autoSwitchByLogin,
+      lastDetectedUsername: partial2?.lastDetectedUsername !== void 0 ? partial2.lastDetectedUsername : current.lastDetectedUsername,
       autoRefresh: partial2?.autoRefresh !== void 0 ? Boolean(partial2.autoRefresh) : current.autoRefresh,
       autoRefreshSec: typeof partial2?.autoRefreshSec === "number" && partial2.autoRefreshSec >= 5 && partial2.autoRefreshSec <= 300 ? partial2.autoRefreshSec : current.autoRefreshSec
     };
@@ -37107,6 +37119,7 @@ var UsageStore = class {
       {
         id,
         name,
+        email: typeof input2?.email === "string" && input2.email.trim() ? input2.email.trim().toLowerCase() : null,
         limit5h: input2?.limit5h ?? current.activeProfile.limit5h,
         limit7d: input2?.limit7d ?? current.activeProfile.limit7d,
         quotaScope: input2?.quotaScope ?? current.activeProfile.quotaScope,
@@ -37129,12 +37142,91 @@ var UsageStore = class {
     );
     return this.writeSettingsStore(nextState);
   }
-  renameAccount(profileId, name) {
+  renameAccount(profileId, name, email3) {
     const current = this.loadSettings();
     const clean = typeof name === "string" ? name.trim() : "";
     if (!clean) throw new Error("\u5E33\u865F\u540D\u7A31\u4E0D\u53EF\u70BA\u7A7A");
-    const profiles = current.profiles.map((p) => p.id === profileId ? { ...p, name: clean } : p);
+    const cleanEmail = email3 === void 0 ? void 0 : typeof email3 === "string" && email3.trim() ? email3.trim().toLowerCase() : null;
+    const profiles = current.profiles.map(
+      (p) => p.id === profileId ? { ...p, name: clean, ...cleanEmail !== void 0 ? { email: cleanEmail } : {} } : p
+    );
     return this.writeSettingsStore({ ...current, profiles });
+  }
+  getAppStoragePath() {
+    if (process.env.ANTIGRAVITY_APP_STORAGE_PATH) {
+      return process.env.ANTIGRAVITY_APP_STORAGE_PATH;
+    }
+    if (process.platform === "win32") {
+      return path.join(process.env.APPDATA || path.join(os.homedir(), "AppData", "Roaming"), "Antigravity", "app_storage.json");
+    }
+    if (process.platform === "darwin") {
+      return path.join(os.homedir(), "Library", "Application Support", "Antigravity", "app_storage.json");
+    }
+    return path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config"), "Antigravity", "app_storage.json");
+  }
+  detectLoginUsername() {
+    try {
+      const storagePath = this.getAppStoragePath();
+      if (!fs.existsSync(storagePath)) return null;
+      const raw = JSON.parse(fs.readFileSync(storagePath, "utf8"));
+      const val = raw && typeof raw["agy.onboarding.lastLoginUsername"] === "string" ? raw["agy.onboarding.lastLoginUsername"].trim().toLowerCase() : "";
+      return val || null;
+    } catch {
+      return null;
+    }
+  }
+  syncDetectedLoginAccount(nowSec) {
+    const detected = this.detectLoginUsername();
+    let settings = this.loadSettings();
+    if (!detected) {
+      return { settings, detectedUsername: null };
+    }
+    if (!settings.autoSwitchByLogin || detected === settings.lastDetectedUsername) {
+      return { settings, detectedUsername: detected };
+    }
+    const matched = settings.profiles.find(
+      (p) => p.email && p.email.toLowerCase() === detected || p.name.trim().toLowerCase() === detected
+    );
+    if (matched) {
+      if (matched.id === settings.activeProfileId) {
+        settings = this.writeSettingsStore({ ...settings, lastDetectedUsername: detected });
+      } else {
+        const next2 = this.applyAccountSwitch(
+          { ...settings, lastDetectedUsername: detected },
+          matched.id,
+          nowSec
+        );
+        settings = this.writeSettingsStore(next2);
+      }
+      return { settings, detectedUsername: detected };
+    }
+    const id = `acc_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const newProfile = this.sanitizeProfile(
+      {
+        id,
+        name: detected,
+        email: detected,
+        limit5h: 24e6,
+        limit7d: 1e8,
+        quotaScope: "gemini",
+        cacheWeight: 0.1,
+        windowMode: "fixed",
+        reset5hAtSec: nowSec + 5 * 3600,
+        reset7dAtSec: nowSec + 7 * 86400
+      },
+      DEFAULT_PROFILE
+    );
+    const next = this.applyAccountSwitch(
+      {
+        ...settings,
+        profiles: [...settings.profiles, newProfile],
+        lastDetectedUsername: detected
+      },
+      newProfile.id,
+      nowSec
+    );
+    settings = this.writeSettingsStore(next);
+    return { settings, detectedUsername: detected };
   }
   deleteAccount(profileId) {
     const current = this.loadSettings();
@@ -37464,8 +37556,8 @@ var UsageStore = class {
   }
   getDashboardData(range = "24h") {
     const syncInfo = this.syncCache();
-    const settings = this.loadSettings();
     const nowSec = Math.floor(Date.now() / 1e3);
+    const { settings, detectedUsername } = this.syncDetectedLoginAccount(nowSec);
     const accountFilter = this.buildIntervalWhere(settings.sessions, settings.activeProfileId);
     const w5h = this.resolveCycleWindow(nowSec, 5 * 3600, settings.reset5hAtSec, settings.windowMode);
     const q5h = this.queryWindowQuota(
@@ -37565,6 +37657,7 @@ var UsageStore = class {
     return {
       updatedAt: (/* @__PURE__ */ new Date()).toISOString(),
       range: validRange,
+      detectedLoginUsername: detectedUsername,
       settings,
       syncInfo,
       quota: {
@@ -37733,6 +37826,7 @@ j(
       reset5hAtSec: external_exports.number().nullable().optional(),
       reset7dAtSec: external_exports.number().nullable().optional(),
       analysisScope: external_exports.enum(["account", "all"]).optional(),
+      autoSwitchByLogin: external_exports.boolean().optional(),
       autoRefresh: external_exports.boolean().optional(),
       autoRefreshSec: external_exports.number().min(5).max(300).optional(),
       range: external_exports.enum(["5h", "24h", "7d", "30d", "all"]).optional()
@@ -37787,6 +37881,7 @@ j(
     description: "Internal app tool to create a new account profile and switch to it.",
     inputSchema: external_exports.object({
       name: external_exports.string(),
+      email: external_exports.string().nullable().optional(),
       limit5h: external_exports.number().positive().optional(),
       limit7d: external_exports.number().positive().optional(),
       quotaScope: external_exports.enum(["gemini", "all"]).optional(),
@@ -37823,6 +37918,7 @@ j(
       action: external_exports.enum(["rename", "delete", "reset"]),
       profileId: external_exports.string(),
       name: external_exports.string().optional(),
+      email: external_exports.string().nullable().optional(),
       range: external_exports.enum(["5h", "24h", "7d", "30d", "all"]).optional()
     }),
     _meta: {
@@ -37833,7 +37929,7 @@ j(
   },
   async (args) => {
     if (args.action === "rename" && args.name) {
-      store.renameAccount(args.profileId, args.name);
+      store.renameAccount(args.profileId, args.name, args.email);
     } else if (args.action === "delete") {
       store.deleteAccount(args.profileId);
     } else if (args.action === "reset") {

@@ -201,6 +201,10 @@
         <label for="inputNewAccName">帳號名稱 / 備註</label>
         <input id="inputNewAccName" type="text" placeholder="例如：備用帳號 2 / Gmail B" />
       </div>
+      <div class="form-group">
+        <label for="inputNewAccEmail">綁定 Google 登入帳號（選填，登入時自動切換）</label>
+        <input id="inputNewAccEmail" type="email" placeholder="例如：example@gmail.com" />
+      </div>
       <div class="inline-pair">
         <div class="form-group" style="grid-column: span 2;">
           <label for="inputNewAcc5h">5 小時上限 (M)</label>
@@ -242,6 +246,14 @@
         <input id="inputEditAccName" type="text" />
       </div>
       <div class="form-group">
+        <label for="inputEditAccEmail">綁定 Google 登入帳號（登入時自動切換）</label>
+        <div style="display: flex; gap: 6px;">
+          <input id="inputEditAccEmail" type="email" style="flex: 1;" placeholder="例如：ted710317@gmail.com" />
+          <button id="fillDetectedEmailBtn" class="btn" type="button">帶入目前登入</button>
+        </div>
+        <div id="detectedEmailHint" class="form-hint"></div>
+      </div>
+      <div class="form-group">
         <label>清除此帳號先前累積（重設起算時間）</label>
         <button id="resetAccBaselineBtn" class="btn" type="button">從此刻重新起算此帳號流量</button>
         <div class="form-hint">若此帳號額度剛重置或想重新統計，可從現在起算（不影響其他帳號）</div>
@@ -250,7 +262,7 @@
         <button id="deleteAccBtn" class="btn btn-danger" type="button">刪除此帳號</button>
         <div style="display: flex; gap: 8px;">
           <button id="cancelManageAccountBtn" class="btn" type="button">取消</button>
-          <button id="saveManageAccountBtn" class="btn btn-primary" type="button">儲存名稱</button>
+          <button id="saveManageAccountBtn" class="btn btn-primary" type="button">儲存設定</button>
         </div>
       </div>
     </div>
