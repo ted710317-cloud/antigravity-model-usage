@@ -8,6 +8,8 @@ interface QuotaWindow {
   mode: 'rolling' | 'fixed';
   limit: number;
   used: number;
+  trackedUsed?: number;
+  offsetTokens?: number;
   remaining: number;
   remainingPct: number;
   usedPct: number;
@@ -150,6 +152,7 @@ const el = {
   calibrateModal: document.getElementById('calibrateModal')!,
   calibrateModalTitle: document.getElementById('calibrateModalTitle')!,
   calibrateStatsBox: document.getElementById('calibrateStatsBox')!,
+  selectCalMode: document.getElementById('selectCalMode') as HTMLSelectElement,
   closeCalibrateBtn: document.getElementById('closeCalibrateBtn')!,
   cancelCalibrateBtn: document.getElementById('cancelCalibrateBtn')!,
   confirmCalibrateBtn: document.getElementById('confirmCalibrateBtn')!,
@@ -271,7 +274,7 @@ function renderQuotaCard(container: HTMLElement, title: string, subtitle: string
       <span style="color: var(--text-muted)">已佔 ${q.usedPct.toFixed(1)}%</span>
     </div>
     <div class="quota-meta-row muted">
-      <span>剩餘可用 ${fmtTokens(q.remaining)}</span>
+      <span>剩餘可用 ${fmtTokens(q.remaining)}${q.offsetTokens && q.offsetTokens > 0 ? `（含校準補齊 ${fmtTokens(q.offsetTokens)}）` : ''}</span>
       <span>新輸入 ${fmtTokens(q.newInput)} &nbsp; 輸出 ${fmtTokens(q.output)}</span>
     </div>
     <div class="quota-foot">
@@ -619,57 +622,57 @@ el.deleteAccBtn.addEventListener('click', async () => {
 // Calibrate Modal
 function updateCalibratePreview() {
   if (!currentData) return;
-  const used5 = currentData.quota.rolling5h.used;
-  const used7 = currentData.quota.rolling7d.used;
+  const calMode = el.selectCalMode.value === 'offset' ? 'offset' : 'limit';
+  const used5 = currentData.quota.rolling5h.trackedUsed ?? currentData.quota.rolling5h.used;
+  const used7 = currentData.quota.rolling7d.trackedUsed ?? currentData.quota.rolling7d.used;
+  const lim5 = currentData.quota.rolling5h.limit;
+  const lim7 = currentData.quota.rolling7d.limit;
 
-  const v5 = el.inputCalRem5h.value.trim();
-  if (v5 === '') {
-    el.calPreview5h.textContent = '留空則維持目前 5 小時上限';
-    el.calPreview5h.classList.remove('calibrate-preview-ok');
-  } else {
-    const rem5 = Number(v5);
-    if (!Number.isFinite(rem5) || rem5 < 0 || rem5 >= 100) {
-      el.calPreview5h.textContent = '請輸入 0 ~ 99.9 之間的剩餘百分比';
-      el.calPreview5h.classList.remove('calibrate-preview-ok');
-    } else if (used5 <= 0) {
-      el.calPreview5h.textContent = '此帳號 5h 內尚無已用量，無法從 0 反推';
-      el.calPreview5h.classList.remove('calibrate-preview-ok');
-    } else {
-      const est5 = Math.max(1_000_000, Math.round(used5 / ((100 - rem5) / 100)));
-      el.calPreview5h.textContent = `已消耗 ${(100 - rem5).toFixed(1)}% → 推算 5h 總上限約 ${fmtTokens(est5)}`;
-      el.calPreview5h.classList.add('calibrate-preview-ok');
+  const previewRow = (rawVal: string, tracked: number, lim: number, label: string, targetEl: HTMLElement) => {
+    const v = rawVal.trim();
+    if (v === '') {
+      targetEl.textContent = `留空則維持目前 ${label} 設定`;
+      targetEl.classList.remove('calibrate-preview-ok');
+      return;
     }
-  }
+    const rem = Number(v);
+    if (!Number.isFinite(rem) || rem < 0 || rem >= 100) {
+      targetEl.textContent = '請輸入 0 ~ 99.9 之間的剩餘百分比';
+      targetEl.classList.remove('calibrate-preview-ok');
+      return;
+    }
+    const usedRatio = (100 - rem) / 100;
+    if (calMode === 'offset') {
+      const targetUsed = Math.round(lim * usedRatio);
+      const diff = Math.max(0, targetUsed - tracked);
+      targetEl.textContent = `目標已用 ${fmtTokens(targetUsed)} / ${fmtLimit(lim)} → 補齊歷史差額 +${fmtTokens(diff)}（重置即歸零）`;
+      targetEl.classList.add('calibrate-preview-ok');
+    } else if (tracked <= 0) {
+      targetEl.textContent = `此帳號 ${label} 內本機尚無已用量，請改選「補齊差額」或先對話幾輪`;
+      targetEl.classList.remove('calibrate-preview-ok');
+    } else {
+      const est = Math.max(1_000_000, Math.round(tracked / usedRatio));
+      targetEl.textContent = `已消耗 ${(100 - rem).toFixed(1)}% → 推算 ${label} 總上限約 ${fmtTokens(est)}`;
+      targetEl.classList.add('calibrate-preview-ok');
+    }
+  };
 
-  const v7 = el.inputCalRem7d.value.trim();
-  if (v7 === '') {
-    el.calPreview7d.textContent = '留空則維持目前 7 天上限';
-    el.calPreview7d.classList.remove('calibrate-preview-ok');
-  } else {
-    const rem7 = Number(v7);
-    if (!Number.isFinite(rem7) || rem7 < 0 || rem7 >= 100) {
-      el.calPreview7d.textContent = '請輸入 0 ~ 99.9 之間的剩餘百分比';
-      el.calPreview7d.classList.remove('calibrate-preview-ok');
-    } else if (used7 <= 0) {
-      el.calPreview7d.textContent = '此帳號 7d 內尚無已用量，無法從 0 反推';
-      el.calPreview7d.classList.remove('calibrate-preview-ok');
-    } else {
-      const est7 = Math.max(1_000_000, Math.round(used7 / ((100 - rem7) / 100)));
-      el.calPreview7d.textContent = `已消耗 ${(100 - rem7).toFixed(1)}% → 推算 7d 總上限約 ${fmtTokens(est7)}`;
-      el.calPreview7d.classList.add('calibrate-preview-ok');
-    }
-  }
+  previewRow(el.inputCalRem5h.value, used5, lim5, '5h', el.calPreview5h);
+  previewRow(el.inputCalRem7d.value, used7, lim7, '7d', el.calPreview7d);
 }
 
 el.openCalibrateBtn.addEventListener('click', () => {
   if (!currentData) return;
   const accName = currentData.settings.activeProfile?.name || '預設帳號';
-  el.calibrateModalTitle.textContent = `依官方百分比推算額度 · ${accName}`;
+  const t5 = currentData.quota.rolling5h.trackedUsed ?? currentData.quota.rolling5h.used;
+  const t7 = currentData.quota.rolling7d.trackedUsed ?? currentData.quota.rolling7d.used;
+  el.calibrateModalTitle.textContent = `依官方百分比校準 · ${accName}`;
   el.calibrateStatsBox.innerHTML = `
-    <div>目前帳號本機統計已用：</div>
-    <div>• 5 小時週期已用：<strong>${fmtTokens(currentData.quota.rolling5h.used)}</strong>（目前上限 ${fmtLimit(currentData.quota.rolling5h.limit)}）</div>
-    <div>• 7 天週期已用：<strong>${fmtTokens(currentData.quota.rolling7d.used)}</strong>（目前上限 ${fmtLimit(currentData.quota.rolling7d.limit)}）</div>
+    <div>目前帳號本機追蹤已用：</div>
+    <div>• 5 小時週期本機追蹤：<strong>${fmtTokens(t5)}</strong>（目前上限 ${fmtLimit(currentData.quota.rolling5h.limit)}）</div>
+    <div>• 7 天週期本機追蹤：<strong>${fmtTokens(t7)}</strong>（目前上限 ${fmtLimit(currentData.quota.rolling7d.limit)}）</div>
   `;
+  el.selectCalMode.value = 'offset';
   el.inputCalRem5h.value = '';
   el.inputCalRem7d.value = '';
   el.inputCal5hHours.value = '';
@@ -686,11 +689,13 @@ el.cancelCalibrateBtn.addEventListener('click', closeCalibrateModal);
 el.calibrateModal.addEventListener('click', (e) => {
   if (e.target === el.calibrateModal) closeCalibrateModal();
 });
+el.selectCalMode.addEventListener('change', updateCalibratePreview);
 el.inputCalRem5h.addEventListener('input', updateCalibratePreview);
 el.inputCalRem7d.addEventListener('input', updateCalibratePreview);
 
 el.confirmCalibrateBtn.addEventListener('click', async () => {
   if (!currentData) return;
+  const calMode = el.selectCalMode.value === 'offset' ? 'offset' : 'limit';
   const v5 = el.inputCalRem5h.value.trim();
   const v7 = el.inputCalRem7d.value.trim();
   const rem5 = v5 !== '' ? Number(v5) : null;
@@ -709,6 +714,7 @@ el.confirmCalibrateBtn.addEventListener('click', async () => {
 
   closeCalibrateModal();
   await callAccountTool('app_calibrate_account', {
+    calibrateMode: calMode,
     remaining5hPct: rem5 !== null && Number.isFinite(rem5) && rem5 >= 0 && rem5 < 100 ? rem5 : null,
     remaining7dPct: rem7 !== null && Number.isFinite(rem7) && rem7 >= 0 && rem7 < 100 ? rem7 : null,
     ...(has5hTime || has7dTime ? { windowMode: 'fixed' } : {}),

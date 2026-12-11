@@ -31,6 +31,10 @@ export const DEFAULT_PROFILE = {
   windowMode: 'rolling', // 'rolling' | 'fixed'
   reset5hAtSec: null,
   reset7dAtSec: null,
+  offset5h: 0,
+  offset5hUntilSec: null,
+  offset7d: 0,
+  offset7dUntilSec: null,
 };
 
 export const DEFAULT_SETTINGS = {
@@ -320,6 +324,18 @@ export class UsageStore {
     if (p.reset7dAtSec !== null && (typeof p.reset7dAtSec !== 'number' || !Number.isFinite(p.reset7dAtSec) || p.reset7dAtSec <= 0)) {
       p.reset7dAtSec = fallback.reset7dAtSec;
     }
+    if (typeof p.offset5h !== 'number' || !Number.isFinite(p.offset5h) || p.offset5h < 0) {
+      p.offset5h = 0;
+    }
+    if (p.offset5hUntilSec !== null && (typeof p.offset5hUntilSec !== 'number' || !Number.isFinite(p.offset5hUntilSec))) {
+      p.offset5hUntilSec = null;
+    }
+    if (typeof p.offset7d !== 'number' || !Number.isFinite(p.offset7d) || p.offset7d < 0) {
+      p.offset7d = 0;
+    }
+    if (p.offset7dUntilSec !== null && (typeof p.offset7dUntilSec !== 'number' || !Number.isFinite(p.offset7dUntilSec))) {
+      p.offset7dUntilSec = null;
+    }
     return p;
   }
 
@@ -520,7 +536,12 @@ export class UsageStore {
       sessions = sessions.map((s) => (s.endTs === null ? { ...s, endTs: nowSec } : s));
       sessions.push({ profileId: targetId, startTs: nowSec, endTs: null });
     }
-    return this.writeSettingsStore({ ...current, sessions });
+    const profiles = current.profiles.map((p) =>
+      p.id === targetId
+        ? { ...p, offset5h: 0, offset5hUntilSec: null, offset7d: 0, offset7dUntilSec: null }
+        : p
+    );
+    return this.writeSettingsStore({ ...current, profiles, sessions });
   }
 
   calibrateAccountByPct(input) {
@@ -528,6 +549,7 @@ export class UsageStore {
     const settings = this.loadSettings();
     const nowSec = Math.floor(Date.now() / 1000);
     const accountFilter = this.buildIntervalWhere(settings.sessions, settings.activeProfileId);
+    const calMode = input?.calibrateMode === 'offset' ? 'offset' : 'limit';
 
     const nextPatch = {};
     if (input?.windowMode === 'rolling' || input?.windowMode === 'fixed') {
@@ -547,19 +569,31 @@ export class UsageStore {
 
     if (typeof input?.remaining5hPct === 'number' && input.remaining5hPct >= 0 && input.remaining5hPct < 100) {
       const w5h = this.resolveCycleWindow(nowSec, 5 * 3600, r5, mode);
-      const q5h = this.queryWindowQuota(w5h.sinceSec, settings.limit5h, settings.quotaScope, settings.cacheWeight, accountFilter);
+      const q5h = this.queryWindowQuota(w5h.sinceSec, settings.limit5h, settings.quotaScope, settings.cacheWeight, accountFilter, 0, null, nowSec);
       const usedRatio = (100 - input.remaining5hPct) / 100;
-      if (q5h.used > 0 && usedRatio > 0) {
-        nextPatch.limit5h = Math.max(1_000_000, Math.round(q5h.used / usedRatio));
+      if (calMode === 'offset') {
+        const targetUsed = Math.round(settings.limit5h * usedRatio);
+        nextPatch.offset5h = Math.max(0, targetUsed - q5h.trackedUsed);
+        nextPatch.offset5hUntilSec = w5h.resetAtSec || (nowSec + 5 * 3600);
+      } else if (q5h.trackedUsed > 0 && usedRatio > 0) {
+        nextPatch.limit5h = Math.max(1_000_000, Math.round(q5h.trackedUsed / usedRatio));
+        nextPatch.offset5h = 0;
+        nextPatch.offset5hUntilSec = null;
       }
     }
 
     if (typeof input?.remaining7dPct === 'number' && input.remaining7dPct >= 0 && input.remaining7dPct < 100) {
       const w7d = this.resolveCycleWindow(nowSec, 7 * 86400, r7, mode);
-      const q7d = this.queryWindowQuota(w7d.sinceSec, settings.limit7d, settings.quotaScope, settings.cacheWeight, accountFilter);
+      const q7d = this.queryWindowQuota(w7d.sinceSec, settings.limit7d, settings.quotaScope, settings.cacheWeight, accountFilter, 0, null, nowSec);
       const usedRatio = (100 - input.remaining7dPct) / 100;
-      if (q7d.used > 0 && usedRatio > 0) {
-        nextPatch.limit7d = Math.max(1_000_000, Math.round(q7d.used / usedRatio));
+      if (calMode === 'offset') {
+        const targetUsed = Math.round(settings.limit7d * usedRatio);
+        nextPatch.offset7d = Math.max(0, targetUsed - q7d.trackedUsed);
+        nextPatch.offset7dUntilSec = w7d.resetAtSec || (nowSec + 7 * 86400);
+      } else if (q7d.trackedUsed > 0 && usedRatio > 0) {
+        nextPatch.limit7d = Math.max(1_000_000, Math.round(q7d.trackedUsed / usedRatio));
+        nextPatch.offset7d = 0;
+        nextPatch.offset7dUntilSec = null;
       }
     }
 
@@ -804,7 +838,7 @@ export class UsageStore {
     return { sql: `(${parts.join(' OR ')})`, params };
   }
 
-  queryWindowQuota(sinceSec, limit, scope, cacheWeight, intervalFilter) {
+  queryWindowQuota(sinceSec, limit, scope, cacheWeight, intervalFilter, offset = 0, offsetUntilSec = null, nowSec = Math.floor(Date.now() / 1000)) {
     const scopeClause = scope === 'gemini' ? 'AND is_gemini = 1' : '';
     const row = this.db
       .prepare(
@@ -824,7 +858,9 @@ export class UsageStore {
     const newInput = row.input_tokens || 0;
     const cacheRead = row.cache_tokens || 0;
     const output = row.output_tokens || 0;
-    const used = Math.round(newInput + cacheRead * cacheWeight + output);
+    const trackedUsed = Math.round(newInput + cacheRead * cacheWeight + output);
+    const activeOffset = offset > 0 && (!offsetUntilSec || nowSec < offsetUntilSec) ? offset : 0;
+    const used = trackedUsed + activeOffset;
     const remaining = Math.max(0, limit - used);
     const remainingPct = limit > 0 ? Math.max(0, Math.min(100, (remaining / limit) * 100)) : 0;
     const usedPct = limit > 0 ? Math.min(100, (used / limit) * 100) : 0;
@@ -832,6 +868,8 @@ export class UsageStore {
     return {
       limit,
       used,
+      trackedUsed,
+      offsetTokens: activeOffset,
       remaining,
       remainingPct,
       usedPct,
@@ -855,7 +893,10 @@ export class UsageStore {
       settings.limit5h,
       settings.quotaScope,
       settings.cacheWeight,
-      accountFilter
+      accountFilter,
+      settings.activeProfile.offset5h || 0,
+      settings.activeProfile.offset5hUntilSec || null,
+      nowSec
     );
     q5h.mode = w5h.mode;
     q5h.windowSec = 5 * 3600;
@@ -869,7 +910,10 @@ export class UsageStore {
       settings.limit7d,
       settings.quotaScope,
       settings.cacheWeight,
-      accountFilter
+      accountFilter,
+      settings.activeProfile.offset7d || 0,
+      settings.activeProfile.offset7dUntilSec || null,
+      nowSec
     );
     q7d.mode = w7d.mode;
     q7d.windowSec = 7 * 86400;

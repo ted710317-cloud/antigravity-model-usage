@@ -300,6 +300,7 @@ registerAppTool(
     title: 'Calibrate Account Limits from Official Percentages',
     description: 'Internal app tool to back-calculate 5h/7d token limits from official remaining percentages.',
     inputSchema: z.object({
+      calibrateMode: z.enum(['offset', 'limit']).optional(),
       remaining5hPct: z.number().min(0).max(99.9).nullable().optional(),
       remaining7dPct: z.number().min(0).max(99.9).nullable().optional(),
       windowMode: z.enum(['rolling', 'fixed']).optional(),

@@ -265,6 +265,13 @@
       </div>
       <div id="calibrateStatsBox" class="calibrate-box"></div>
       <div class="form-group">
+        <label for="selectCalMode">校準方式</label>
+        <select id="selectCalMode">
+          <option value="offset">補齊本週期未記錄差額（維持目前上限，週期重置時自動歸零）</option>
+          <option value="limit">依目前本機統計已用量直接反推總上限</option>
+        </select>
+      </div>
+      <div class="form-group">
         <label for="inputCalRem5h">官方「5 小時剩餘 %」（留空則不改）</label>
         <input id="inputCalRem5h" type="number" min="0" max="99.9" step="0.1" placeholder="例如：91" />
         <div id="calPreview5h" class="form-hint">請輸入 Antigravity Settings 顯示的 5h 剩餘百分比</div>

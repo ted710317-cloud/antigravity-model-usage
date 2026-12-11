@@ -36706,7 +36706,11 @@ var DEFAULT_PROFILE = {
   windowMode: "rolling",
   // 'rolling' | 'fixed'
   reset5hAtSec: null,
-  reset7dAtSec: null
+  reset7dAtSec: null,
+  offset5h: 0,
+  offset5hUntilSec: null,
+  offset7d: 0,
+  offset7dUntilSec: null
 };
 var DEFAULT_SETTINGS = {
   activeProfileId: "default",
@@ -36976,6 +36980,18 @@ var UsageStore = class {
     if (p.reset7dAtSec !== null && (typeof p.reset7dAtSec !== "number" || !Number.isFinite(p.reset7dAtSec) || p.reset7dAtSec <= 0)) {
       p.reset7dAtSec = fallback.reset7dAtSec;
     }
+    if (typeof p.offset5h !== "number" || !Number.isFinite(p.offset5h) || p.offset5h < 0) {
+      p.offset5h = 0;
+    }
+    if (p.offset5hUntilSec !== null && (typeof p.offset5hUntilSec !== "number" || !Number.isFinite(p.offset5hUntilSec))) {
+      p.offset5hUntilSec = null;
+    }
+    if (typeof p.offset7d !== "number" || !Number.isFinite(p.offset7d) || p.offset7d < 0) {
+      p.offset7d = 0;
+    }
+    if (p.offset7dUntilSec !== null && (typeof p.offset7dUntilSec !== "number" || !Number.isFinite(p.offset7dUntilSec))) {
+      p.offset7dUntilSec = null;
+    }
     return p;
   }
   normalizeSettings(raw) {
@@ -37143,13 +37159,17 @@ var UsageStore = class {
       sessions = sessions.map((s) => s.endTs === null ? { ...s, endTs: nowSec } : s);
       sessions.push({ profileId: targetId, startTs: nowSec, endTs: null });
     }
-    return this.writeSettingsStore({ ...current, sessions });
+    const profiles = current.profiles.map(
+      (p) => p.id === targetId ? { ...p, offset5h: 0, offset5hUntilSec: null, offset7d: 0, offset7dUntilSec: null } : p
+    );
+    return this.writeSettingsStore({ ...current, profiles, sessions });
   }
   calibrateAccountByPct(input2) {
     this.syncCache();
     const settings = this.loadSettings();
     const nowSec = Math.floor(Date.now() / 1e3);
     const accountFilter = this.buildIntervalWhere(settings.sessions, settings.activeProfileId);
+    const calMode = input2?.calibrateMode === "offset" ? "offset" : "limit";
     const nextPatch = {};
     if (input2?.windowMode === "rolling" || input2?.windowMode === "fixed") {
       nextPatch.windowMode = input2.windowMode;
@@ -37165,18 +37185,30 @@ var UsageStore = class {
     const r7 = nextPatch.reset7dAtSec ?? settings.reset7dAtSec;
     if (typeof input2?.remaining5hPct === "number" && input2.remaining5hPct >= 0 && input2.remaining5hPct < 100) {
       const w5h = this.resolveCycleWindow(nowSec, 5 * 3600, r5, mode);
-      const q5h = this.queryWindowQuota(w5h.sinceSec, settings.limit5h, settings.quotaScope, settings.cacheWeight, accountFilter);
+      const q5h = this.queryWindowQuota(w5h.sinceSec, settings.limit5h, settings.quotaScope, settings.cacheWeight, accountFilter, 0, null, nowSec);
       const usedRatio = (100 - input2.remaining5hPct) / 100;
-      if (q5h.used > 0 && usedRatio > 0) {
-        nextPatch.limit5h = Math.max(1e6, Math.round(q5h.used / usedRatio));
+      if (calMode === "offset") {
+        const targetUsed = Math.round(settings.limit5h * usedRatio);
+        nextPatch.offset5h = Math.max(0, targetUsed - q5h.trackedUsed);
+        nextPatch.offset5hUntilSec = w5h.resetAtSec || nowSec + 5 * 3600;
+      } else if (q5h.trackedUsed > 0 && usedRatio > 0) {
+        nextPatch.limit5h = Math.max(1e6, Math.round(q5h.trackedUsed / usedRatio));
+        nextPatch.offset5h = 0;
+        nextPatch.offset5hUntilSec = null;
       }
     }
     if (typeof input2?.remaining7dPct === "number" && input2.remaining7dPct >= 0 && input2.remaining7dPct < 100) {
       const w7d = this.resolveCycleWindow(nowSec, 7 * 86400, r7, mode);
-      const q7d = this.queryWindowQuota(w7d.sinceSec, settings.limit7d, settings.quotaScope, settings.cacheWeight, accountFilter);
+      const q7d = this.queryWindowQuota(w7d.sinceSec, settings.limit7d, settings.quotaScope, settings.cacheWeight, accountFilter, 0, null, nowSec);
       const usedRatio = (100 - input2.remaining7dPct) / 100;
-      if (q7d.used > 0 && usedRatio > 0) {
-        nextPatch.limit7d = Math.max(1e6, Math.round(q7d.used / usedRatio));
+      if (calMode === "offset") {
+        const targetUsed = Math.round(settings.limit7d * usedRatio);
+        nextPatch.offset7d = Math.max(0, targetUsed - q7d.trackedUsed);
+        nextPatch.offset7dUntilSec = w7d.resetAtSec || nowSec + 7 * 86400;
+      } else if (q7d.trackedUsed > 0 && usedRatio > 0) {
+        nextPatch.limit7d = Math.max(1e6, Math.round(q7d.trackedUsed / usedRatio));
+        nextPatch.offset7d = 0;
+        nextPatch.offset7dUntilSec = null;
       }
     }
     return this.saveSettings(nextPatch);
@@ -37392,7 +37424,7 @@ var UsageStore = class {
     }
     return { sql: `(${parts.join(" OR ")})`, params };
   }
-  queryWindowQuota(sinceSec, limit, scope, cacheWeight, intervalFilter) {
+  queryWindowQuota(sinceSec, limit, scope, cacheWeight, intervalFilter, offset = 0, offsetUntilSec = null, nowSec = Math.floor(Date.now() / 1e3)) {
     const scopeClause = scope === "gemini" ? "AND is_gemini = 1" : "";
     const row = this.db.prepare(
       `
@@ -37409,13 +37441,17 @@ var UsageStore = class {
     const newInput = row.input_tokens || 0;
     const cacheRead = row.cache_tokens || 0;
     const output2 = row.output_tokens || 0;
-    const used = Math.round(newInput + cacheRead * cacheWeight + output2);
+    const trackedUsed = Math.round(newInput + cacheRead * cacheWeight + output2);
+    const activeOffset = offset > 0 && (!offsetUntilSec || nowSec < offsetUntilSec) ? offset : 0;
+    const used = trackedUsed + activeOffset;
     const remaining = Math.max(0, limit - used);
     const remainingPct = limit > 0 ? Math.max(0, Math.min(100, remaining / limit * 100)) : 0;
     const usedPct = limit > 0 ? Math.min(100, used / limit * 100) : 0;
     return {
       limit,
       used,
+      trackedUsed,
+      offsetTokens: activeOffset,
       remaining,
       remainingPct,
       usedPct,
@@ -37437,7 +37473,10 @@ var UsageStore = class {
       settings.limit5h,
       settings.quotaScope,
       settings.cacheWeight,
-      accountFilter
+      accountFilter,
+      settings.activeProfile.offset5h || 0,
+      settings.activeProfile.offset5hUntilSec || null,
+      nowSec
     );
     q5h.mode = w5h.mode;
     q5h.windowSec = 5 * 3600;
@@ -37450,7 +37489,10 @@ var UsageStore = class {
       settings.limit7d,
       settings.quotaScope,
       settings.cacheWeight,
-      accountFilter
+      accountFilter,
+      settings.activeProfile.offset7d || 0,
+      settings.activeProfile.offset7dUntilSec || null,
+      nowSec
     );
     q7d.mode = w7d.mode;
     q7d.windowSec = 7 * 86400;
@@ -37811,6 +37853,7 @@ j(
     title: "Calibrate Account Limits from Official Percentages",
     description: "Internal app tool to back-calculate 5h/7d token limits from official remaining percentages.",
     inputSchema: external_exports.object({
+      calibrateMode: external_exports.enum(["offset", "limit"]).optional(),
       remaining5hPct: external_exports.number().min(0).max(99.9).nullable().optional(),
       remaining7dPct: external_exports.number().min(0).max(99.9).nullable().optional(),
       windowMode: external_exports.enum(["rolling", "fixed"]).optional(),
