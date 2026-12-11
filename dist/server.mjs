@@ -36913,9 +36913,12 @@ var UsageStore = class {
     this.initCacheDb();
   }
   initCacheDb() {
+    this.db.exec("PRAGMA busy_timeout = 5000;");
+    try {
+      this.db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;");
+    } catch {
+    }
     this.db.exec(`
-      PRAGMA journal_mode = WAL;
-      PRAGMA synchronous = NORMAL;
       CREATE TABLE IF NOT EXISTS scanned_files (
         filename TEXT PRIMARY KEY,
         mtime_ms REAL NOT NULL,
@@ -37141,6 +37144,42 @@ var UsageStore = class {
       sessions.push({ profileId: targetId, startTs: nowSec, endTs: null });
     }
     return this.writeSettingsStore({ ...current, sessions });
+  }
+  calibrateAccountByPct(input2) {
+    this.syncCache();
+    const settings = this.loadSettings();
+    const nowSec = Math.floor(Date.now() / 1e3);
+    const accountFilter = this.buildIntervalWhere(settings.sessions, settings.activeProfileId);
+    const nextPatch = {};
+    if (input2?.windowMode === "rolling" || input2?.windowMode === "fixed") {
+      nextPatch.windowMode = input2.windowMode;
+    }
+    const mode = nextPatch.windowMode || settings.windowMode;
+    if (typeof input2?.reset5hAtSec === "number" && input2.reset5hAtSec > 0) {
+      nextPatch.reset5hAtSec = Math.floor(input2.reset5hAtSec);
+    }
+    if (typeof input2?.reset7dAtSec === "number" && input2.reset7dAtSec > 0) {
+      nextPatch.reset7dAtSec = Math.floor(input2.reset7dAtSec);
+    }
+    const r5 = nextPatch.reset5hAtSec ?? settings.reset5hAtSec;
+    const r7 = nextPatch.reset7dAtSec ?? settings.reset7dAtSec;
+    if (typeof input2?.remaining5hPct === "number" && input2.remaining5hPct >= 0 && input2.remaining5hPct < 100) {
+      const w5h = this.resolveCycleWindow(nowSec, 5 * 3600, r5, mode);
+      const q5h = this.queryWindowQuota(w5h.sinceSec, settings.limit5h, settings.quotaScope, settings.cacheWeight, accountFilter);
+      const usedRatio = (100 - input2.remaining5hPct) / 100;
+      if (q5h.used > 0 && usedRatio > 0) {
+        nextPatch.limit5h = Math.max(1e6, Math.round(q5h.used / usedRatio));
+      }
+    }
+    if (typeof input2?.remaining7dPct === "number" && input2.remaining7dPct >= 0 && input2.remaining7dPct < 100) {
+      const w7d = this.resolveCycleWindow(nowSec, 7 * 86400, r7, mode);
+      const q7d = this.queryWindowQuota(w7d.sinceSec, settings.limit7d, settings.quotaScope, settings.cacheWeight, accountFilter);
+      const usedRatio = (100 - input2.remaining7dPct) / 100;
+      if (q7d.used > 0 && usedRatio > 0) {
+        nextPatch.limit7d = Math.max(1e6, Math.round(q7d.used / usedRatio));
+      }
+    }
+    return this.saveSettings(nextPatch);
   }
   syncCache() {
     if (!fs.existsSync(this.conversationsDir)) {
@@ -37761,6 +37800,36 @@ j(
     const data = store.getDashboardData(args?.range || "24h");
     return {
       content: [{ type: "text", text: "updated" }],
+      structuredContent: data
+    };
+  }
+);
+j(
+  server,
+  "app_calibrate_account",
+  {
+    title: "Calibrate Account Limits from Official Percentages",
+    description: "Internal app tool to back-calculate 5h/7d token limits from official remaining percentages.",
+    inputSchema: external_exports.object({
+      remaining5hPct: external_exports.number().min(0).max(99.9).nullable().optional(),
+      remaining7dPct: external_exports.number().min(0).max(99.9).nullable().optional(),
+      windowMode: external_exports.enum(["rolling", "fixed"]).optional(),
+      reset5hAtSec: external_exports.number().nullable().optional(),
+      reset7dAtSec: external_exports.number().nullable().optional(),
+      range: external_exports.enum(["5h", "24h", "7d", "30d", "all"]).optional()
+    }),
+    _meta: {
+      ui: {
+        visibility: ["app"]
+      }
+    }
+  },
+  async (args) => {
+    const { range, ...input2 } = args || {};
+    store.calibrateAccountByPct(input2);
+    const data = store.getDashboardData(range || "24h");
+    return {
+      content: [{ type: "text", text: "calibrated" }],
       structuredContent: data
     };
   }

@@ -293,5 +293,36 @@ registerAppTool(
   }
 );
 
+registerAppTool(
+  server,
+  'app_calibrate_account',
+  {
+    title: 'Calibrate Account Limits from Official Percentages',
+    description: 'Internal app tool to back-calculate 5h/7d token limits from official remaining percentages.',
+    inputSchema: z.object({
+      remaining5hPct: z.number().min(0).max(99.9).nullable().optional(),
+      remaining7dPct: z.number().min(0).max(99.9).nullable().optional(),
+      windowMode: z.enum(['rolling', 'fixed']).optional(),
+      reset5hAtSec: z.number().nullable().optional(),
+      reset7dAtSec: z.number().nullable().optional(),
+      range: z.enum(['5h', '24h', '7d', '30d', 'all']).optional(),
+    }),
+    _meta: {
+      ui: {
+        visibility: ['app'],
+      },
+    },
+  },
+  async (args) => {
+    const { range, ...input } = args || {};
+    store.calibrateAccountByPct(input);
+    const data = store.getDashboardData(range || '24h');
+    return {
+      content: [{ type: 'text', text: 'calibrated' }],
+      structuredContent: data,
+    };
+  }
+);
+
 const transport = new StdioServerTransport();
 await server.connect(transport);

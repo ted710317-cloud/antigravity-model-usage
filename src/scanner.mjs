@@ -254,9 +254,13 @@ export class UsageStore {
   }
 
   initCacheDb() {
+    this.db.exec('PRAGMA busy_timeout = 5000;');
+    try {
+      this.db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;');
+    } catch {
+      // ignore if another process holds a transient lock while switching WAL
+    }
     this.db.exec(`
-      PRAGMA journal_mode = WAL;
-      PRAGMA synchronous = NORMAL;
       CREATE TABLE IF NOT EXISTS scanned_files (
         filename TEXT PRIMARY KEY,
         mtime_ms REAL NOT NULL,
@@ -517,6 +521,49 @@ export class UsageStore {
       sessions.push({ profileId: targetId, startTs: nowSec, endTs: null });
     }
     return this.writeSettingsStore({ ...current, sessions });
+  }
+
+  calibrateAccountByPct(input) {
+    this.syncCache();
+    const settings = this.loadSettings();
+    const nowSec = Math.floor(Date.now() / 1000);
+    const accountFilter = this.buildIntervalWhere(settings.sessions, settings.activeProfileId);
+
+    const nextPatch = {};
+    if (input?.windowMode === 'rolling' || input?.windowMode === 'fixed') {
+      nextPatch.windowMode = input.windowMode;
+    }
+    const mode = nextPatch.windowMode || settings.windowMode;
+
+    if (typeof input?.reset5hAtSec === 'number' && input.reset5hAtSec > 0) {
+      nextPatch.reset5hAtSec = Math.floor(input.reset5hAtSec);
+    }
+    if (typeof input?.reset7dAtSec === 'number' && input.reset7dAtSec > 0) {
+      nextPatch.reset7dAtSec = Math.floor(input.reset7dAtSec);
+    }
+
+    const r5 = nextPatch.reset5hAtSec ?? settings.reset5hAtSec;
+    const r7 = nextPatch.reset7dAtSec ?? settings.reset7dAtSec;
+
+    if (typeof input?.remaining5hPct === 'number' && input.remaining5hPct >= 0 && input.remaining5hPct < 100) {
+      const w5h = this.resolveCycleWindow(nowSec, 5 * 3600, r5, mode);
+      const q5h = this.queryWindowQuota(w5h.sinceSec, settings.limit5h, settings.quotaScope, settings.cacheWeight, accountFilter);
+      const usedRatio = (100 - input.remaining5hPct) / 100;
+      if (q5h.used > 0 && usedRatio > 0) {
+        nextPatch.limit5h = Math.max(1_000_000, Math.round(q5h.used / usedRatio));
+      }
+    }
+
+    if (typeof input?.remaining7dPct === 'number' && input.remaining7dPct >= 0 && input.remaining7dPct < 100) {
+      const w7d = this.resolveCycleWindow(nowSec, 7 * 86400, r7, mode);
+      const q7d = this.queryWindowQuota(w7d.sinceSec, settings.limit7d, settings.quotaScope, settings.cacheWeight, accountFilter);
+      const usedRatio = (100 - input.remaining7dPct) / 100;
+      if (q7d.used > 0 && usedRatio > 0) {
+        nextPatch.limit7d = Math.max(1_000_000, Math.round(q7d.used / usedRatio));
+      }
+    }
+
+    return this.saveSettings(nextPatch);
   }
 
   syncCache() {

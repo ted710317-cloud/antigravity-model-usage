@@ -44,13 +44,23 @@
           <span id="quotaTitle" class="panel-title">Gemini 帳戶額度剩餘估算</span>
           <span class="badge">非官方估算</span>
         </div>
-        <button id="openSettingsBtn" class="btn btn-ghost" type="button">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <circle cx="12" cy="12" r="3" />
-            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
-          </svg>
-          <span>設定上限</span>
-        </button>
+        <div class="section-controls">
+          <button id="openCalibrateBtn" class="btn btn-ghost" type="button" title="輸入官方 Settings 顯示的剩餘百分比，自動反推此帳號的總額度上限">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="10" />
+              <circle cx="12" cy="12" r="6" />
+              <circle cx="12" cy="12" r="2" />
+            </svg>
+            <span>百分比校準</span>
+          </button>
+          <button id="openSettingsBtn" class="btn btn-ghost" type="button">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="3" />
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+            </svg>
+            <span>設定上限</span>
+          </button>
+        </div>
       </div>
 
       <div class="quota-grid">
@@ -242,6 +252,46 @@
           <button id="cancelManageAccountBtn" class="btn" type="button">取消</button>
           <button id="saveManageAccountBtn" class="btn btn-primary" type="button">儲存名稱</button>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 依官方百分比反推校準 Modal -->
+  <div id="calibrateModal" class="modal-backdrop" role="dialog" aria-modal="true">
+    <div class="modal">
+      <div class="modal-header">
+        <h3 id="calibrateModalTitle">依官方百分比推算額度</h3>
+        <button id="closeCalibrateBtn" class="btn btn-ghost" type="button">✕</button>
+      </div>
+      <div id="calibrateStatsBox" class="calibrate-box"></div>
+      <div class="form-group">
+        <label for="inputCalRem5h">官方「5 小時剩餘 %」（留空則不改）</label>
+        <input id="inputCalRem5h" type="number" min="0" max="99.9" step="0.1" placeholder="例如：91" />
+        <div id="calPreview5h" class="form-hint">請輸入 Antigravity Settings 顯示的 5h 剩餘百分比</div>
+      </div>
+      <div class="form-group">
+        <label for="inputCalRem7d">官方「7 天剩餘 %」（留空則不改）</label>
+        <input id="inputCalRem7d" type="number" min="0" max="99.9" step="0.1" placeholder="例如：53" />
+        <div id="calPreview7d" class="form-hint">請輸入 Antigravity Settings 顯示的 Weekly 剩餘百分比</div>
+      </div>
+      <div class="form-group">
+        <label>同步更新固定重置倒數（選填，不改則維持原週期）</label>
+        <div class="inline-pair">
+          <input id="inputCal5hHours" type="number" min="0" max="5" step="1" placeholder="時" />
+          <span>小時</span>
+          <input id="inputCal5hMins" type="number" min="0" max="59" step="1" placeholder="分" />
+          <span>分 (5h)</span>
+        </div>
+        <div class="inline-pair">
+          <input id="inputCal7dDays" type="number" min="0" max="7" step="1" placeholder="天" />
+          <span>天</span>
+          <input id="inputCal7dHours" type="number" min="0" max="23" step="1" placeholder="時" />
+          <span>小時 (7d)</span>
+        </div>
+      </div>
+      <div class="modal-actions">
+        <button id="cancelCalibrateBtn" class="btn" type="button">取消</button>
+        <button id="confirmCalibrateBtn" class="btn btn-primary" type="button">套用推算上限</button>
       </div>
     </div>
   </div>

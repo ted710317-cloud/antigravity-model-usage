@@ -115,6 +115,7 @@ const el = {
   modelList: document.getElementById('modelList')!,
   settingsModal: document.getElementById('settingsModal')!,
   settingsModalTitle: document.getElementById('settingsModalTitle')!,
+  openCalibrateBtn: document.getElementById('openCalibrateBtn')!,
   openSettingsBtn: document.getElementById('openSettingsBtn')!,
   closeSettingsBtn: document.getElementById('closeSettingsBtn')!,
   saveSettingsBtn: document.getElementById('saveSettingsBtn')!,
@@ -146,6 +147,20 @@ const el = {
   deleteAccBtn: document.getElementById('deleteAccBtn') as HTMLButtonElement,
   resetAccBaselineBtn: document.getElementById('resetAccBaselineBtn')!,
   inputEditAccName: document.getElementById('inputEditAccName') as HTMLInputElement,
+  calibrateModal: document.getElementById('calibrateModal')!,
+  calibrateModalTitle: document.getElementById('calibrateModalTitle')!,
+  calibrateStatsBox: document.getElementById('calibrateStatsBox')!,
+  closeCalibrateBtn: document.getElementById('closeCalibrateBtn')!,
+  cancelCalibrateBtn: document.getElementById('cancelCalibrateBtn')!,
+  confirmCalibrateBtn: document.getElementById('confirmCalibrateBtn')!,
+  inputCalRem5h: document.getElementById('inputCalRem5h') as HTMLInputElement,
+  inputCalRem7d: document.getElementById('inputCalRem7d') as HTMLInputElement,
+  calPreview5h: document.getElementById('calPreview5h')!,
+  calPreview7d: document.getElementById('calPreview7d')!,
+  inputCal5hHours: document.getElementById('inputCal5hHours') as HTMLInputElement,
+  inputCal5hMins: document.getElementById('inputCal5hMins') as HTMLInputElement,
+  inputCal7dDays: document.getElementById('inputCal7dDays') as HTMLInputElement,
+  inputCal7dHours: document.getElementById('inputCal7dHours') as HTMLInputElement,
 };
 
 function fmtTokens(n: number): string {
@@ -401,6 +416,9 @@ async function fetchUsage(range: string) {
     }
   } catch (err) {
     el.lastUpdated.textContent = `更新失敗: ${err instanceof Error ? err.message : String(err)}`;
+    if (!currentData) {
+      el.modelList.innerHTML = `<div class="empty-state">讀取失敗：${escapeHtml(err instanceof Error ? err.message : String(err))}（請點右上角「重新整理」重試）</div>`;
+    }
   } finally {
     isFetching = false;
     el.refreshBtn.disabled = false;
@@ -598,6 +616,107 @@ el.deleteAccBtn.addEventListener('click', async () => {
   });
 });
 
+// Calibrate Modal
+function updateCalibratePreview() {
+  if (!currentData) return;
+  const used5 = currentData.quota.rolling5h.used;
+  const used7 = currentData.quota.rolling7d.used;
+
+  const v5 = el.inputCalRem5h.value.trim();
+  if (v5 === '') {
+    el.calPreview5h.textContent = '留空則維持目前 5 小時上限';
+    el.calPreview5h.classList.remove('calibrate-preview-ok');
+  } else {
+    const rem5 = Number(v5);
+    if (!Number.isFinite(rem5) || rem5 < 0 || rem5 >= 100) {
+      el.calPreview5h.textContent = '請輸入 0 ~ 99.9 之間的剩餘百分比';
+      el.calPreview5h.classList.remove('calibrate-preview-ok');
+    } else if (used5 <= 0) {
+      el.calPreview5h.textContent = '此帳號 5h 內尚無已用量，無法從 0 反推';
+      el.calPreview5h.classList.remove('calibrate-preview-ok');
+    } else {
+      const est5 = Math.max(1_000_000, Math.round(used5 / ((100 - rem5) / 100)));
+      el.calPreview5h.textContent = `已消耗 ${(100 - rem5).toFixed(1)}% → 推算 5h 總上限約 ${fmtTokens(est5)}`;
+      el.calPreview5h.classList.add('calibrate-preview-ok');
+    }
+  }
+
+  const v7 = el.inputCalRem7d.value.trim();
+  if (v7 === '') {
+    el.calPreview7d.textContent = '留空則維持目前 7 天上限';
+    el.calPreview7d.classList.remove('calibrate-preview-ok');
+  } else {
+    const rem7 = Number(v7);
+    if (!Number.isFinite(rem7) || rem7 < 0 || rem7 >= 100) {
+      el.calPreview7d.textContent = '請輸入 0 ~ 99.9 之間的剩餘百分比';
+      el.calPreview7d.classList.remove('calibrate-preview-ok');
+    } else if (used7 <= 0) {
+      el.calPreview7d.textContent = '此帳號 7d 內尚無已用量，無法從 0 反推';
+      el.calPreview7d.classList.remove('calibrate-preview-ok');
+    } else {
+      const est7 = Math.max(1_000_000, Math.round(used7 / ((100 - rem7) / 100)));
+      el.calPreview7d.textContent = `已消耗 ${(100 - rem7).toFixed(1)}% → 推算 7d 總上限約 ${fmtTokens(est7)}`;
+      el.calPreview7d.classList.add('calibrate-preview-ok');
+    }
+  }
+}
+
+el.openCalibrateBtn.addEventListener('click', () => {
+  if (!currentData) return;
+  const accName = currentData.settings.activeProfile?.name || '預設帳號';
+  el.calibrateModalTitle.textContent = `依官方百分比推算額度 · ${accName}`;
+  el.calibrateStatsBox.innerHTML = `
+    <div>目前帳號本機統計已用：</div>
+    <div>• 5 小時週期已用：<strong>${fmtTokens(currentData.quota.rolling5h.used)}</strong>（目前上限 ${fmtLimit(currentData.quota.rolling5h.limit)}）</div>
+    <div>• 7 天週期已用：<strong>${fmtTokens(currentData.quota.rolling7d.used)}</strong>（目前上限 ${fmtLimit(currentData.quota.rolling7d.limit)}）</div>
+  `;
+  el.inputCalRem5h.value = '';
+  el.inputCalRem7d.value = '';
+  el.inputCal5hHours.value = '';
+  el.inputCal5hMins.value = '';
+  el.inputCal7dDays.value = '';
+  el.inputCal7dHours.value = '';
+  updateCalibratePreview();
+  el.calibrateModal.classList.add('open');
+});
+
+const closeCalibrateModal = () => el.calibrateModal.classList.remove('open');
+el.closeCalibrateBtn.addEventListener('click', closeCalibrateModal);
+el.cancelCalibrateBtn.addEventListener('click', closeCalibrateModal);
+el.calibrateModal.addEventListener('click', (e) => {
+  if (e.target === el.calibrateModal) closeCalibrateModal();
+});
+el.inputCalRem5h.addEventListener('input', updateCalibratePreview);
+el.inputCalRem7d.addEventListener('input', updateCalibratePreview);
+
+el.confirmCalibrateBtn.addEventListener('click', async () => {
+  if (!currentData) return;
+  const v5 = el.inputCalRem5h.value.trim();
+  const v7 = el.inputCalRem7d.value.trim();
+  const rem5 = v5 !== '' ? Number(v5) : null;
+  const rem7 = v7 !== '' ? Number(v7) : null;
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  const h5s = el.inputCal5hHours.value.trim();
+  const m5s = el.inputCal5hMins.value.trim();
+  const d7s = el.inputCal7dDays.value.trim();
+  const h7s = el.inputCal7dHours.value.trim();
+
+  const has5hTime = h5s !== '' || m5s !== '';
+  const has7dTime = d7s !== '' || h7s !== '';
+  const reset5hAtSec = has5hTime ? nowSec + (Math.max(0, Number(h5s) || 0) * 3600) + (Math.max(0, Number(m5s) || 0) * 60) : null;
+  const reset7dAtSec = has7dTime ? nowSec + (Math.max(0, Number(d7s) || 0) * 86400) + (Math.max(0, Number(h7s) || 0) * 3600) : null;
+
+  closeCalibrateModal();
+  await callAccountTool('app_calibrate_account', {
+    remaining5hPct: rem5 !== null && Number.isFinite(rem5) && rem5 >= 0 && rem5 < 100 ? rem5 : null,
+    remaining7dPct: rem7 !== null && Number.isFinite(rem7) && rem7 >= 0 && rem7 < 100 ? rem7 : null,
+    ...(has5hTime || has7dTime ? { windowMode: 'fixed' } : {}),
+    ...(reset5hAtSec ? { reset5hAtSec } : {}),
+    ...(reset7dAtSec ? { reset7dAtSec } : {}),
+  });
+});
+
 el.refreshBtn.addEventListener('click', () => {
   void fetchUsage(currentRange);
 });
@@ -684,11 +803,17 @@ app.onhostcontextchanged = (ctx) => {
 };
 
 async function init() {
-  await app.connect();
-  applyHostContext(app.getHostContext());
-  // Ensure fresh fetch if opened directly without cached structuredContent
-  if (!currentData) {
-    await fetchUsage(currentRange);
+  try {
+    await app.connect();
+    applyHostContext(app.getHostContext());
+    // Give host a brief tick to deliver cached ontoolresult before fallback fetch
+    await new Promise((r) => window.setTimeout(r, 120));
+    if (!currentData) {
+      await fetchUsage(currentRange);
+    }
+  } catch (err) {
+    el.lastUpdated.textContent = `連線失敗: ${err instanceof Error ? err.message : String(err)}`;
+    el.modelList.innerHTML = `<div class="empty-state">無法連線至 Model Usage MCP 伺服器，請重新開啟此頁面或點「重新整理」</div>`;
   }
 }
 
